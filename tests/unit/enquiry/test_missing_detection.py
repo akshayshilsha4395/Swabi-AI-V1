@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.capabilities.enquiry.constants import (
     FIELD_ACCOMMODATION,
     FIELD_ACTIVITIES,
     FIELD_BUDGET,
     FIELD_DESCRIPTION,
     FIELD_DESTINATION,
-    FIELD_DURATION,
     FIELD_MEALS,
     FIELD_SPECIAL_INSTRUCTIONS,
     FIELD_TOUR_GUIDE,
     FIELD_TRANSPORT,
     FIELD_TRAVEL_DATE,
     FIELD_TRAVEL_DATE_END,
-    FIELD_TRAVELERS,
-    FIELD_WHEN,
+    FIELD_TRAVELER_NAMES,
     MAX_CLARIFYING_QUESTIONS,
     OPTIONAL_FIELDS,
     RECOMMENDED_FIELDS,
@@ -27,6 +27,7 @@ from app.capabilities.enquiry.schemas import (
     EnquiryBudget,
     EnquiryExtraction,
     EnquiryRequirements,
+    TravelerDetail,
 )
 from app.capabilities.enquiry.service import (
     detect_missing_fields,
@@ -48,6 +49,12 @@ def _full_extraction() -> EnquiryExtraction:
         duration_days=5,
         duration_nights=4,
         travelers=4,
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Aarav", type="adult"),
+            TravelerDetail(name="Meera", type="adult"),
+        ],
         budget=EnquiryBudget(amount=60000, currency="INR"),
         requirements=EnquiryRequirements(
             accommodation="5-Star Hotel",
@@ -147,6 +154,112 @@ def test_empty_description_is_optional():
 def test_empty_special_requests_are_missing():
     e = EnquiryExtraction(requirements=EnquiryRequirements(special_requests=""))
     assert FIELD_SPECIAL_INSTRUCTIONS in detect_missing_fields(e)
+
+
+def test_explicit_no_special_requests_is_complete():
+    e = EnquiryExtraction(
+        requirements=EnquiryRequirements(special_requests="No special requests"),
+    )
+    assert FIELD_SPECIAL_INSTRUCTIONS not in detect_missing_fields(e)
+
+
+@pytest.mark.parametrize(
+    "guide",
+    [
+        "English Speaking Guide",
+        "Local Language Guide",
+        "Photography Guide",
+        "Adventure Guide",
+        "Optional",
+    ],
+)
+def test_supported_tour_guide_values_are_complete(guide):
+    e = EnquiryExtraction(requirements=EnquiryRequirements(tour_guide=guide))
+    assert FIELD_TOUR_GUIDE not in detect_missing_fields(e)
+
+
+def test_missing_tour_guide_is_required():
+    assert FIELD_TOUR_GUIDE in detect_missing_fields(EnquiryExtraction())
+
+
+def test_traveler_names_are_required_and_must_match_count():
+    incomplete = EnquiryExtraction(travelers=2)
+    assert FIELD_TRAVELER_NAMES in detect_missing_fields(incomplete)
+
+    complete = EnquiryExtraction(
+        travelers=2,
+        adults=2,
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Priya", type="adult"),
+        ],
+    )
+    assert FIELD_TRAVELER_NAMES not in detect_missing_fields(complete)
+
+
+def test_traveler_names_require_the_correct_adult_child_composition():
+    e = EnquiryExtraction(
+        travelers=4,
+        adults=2,
+        children=[{"age": None}, {"age": None}],
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Aarav", type="adult"),
+            TravelerDetail(name="Meera", type="child"),
+        ],
+    )
+    assert FIELD_TRAVELER_NAMES in detect_missing_fields(e)
+
+
+def test_same_name_can_represent_two_distinct_travelers():
+    e = EnquiryExtraction(
+        travelers=2,
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Rahul", type="adult"),
+        ],
+    )
+    assert FIELD_TRAVELER_NAMES not in detect_missing_fields(e)
+
+
+def test_traveler_names_question_asks_only_for_missing_children():
+    e = EnquiryExtraction(
+        travelers=4,
+        adults=2,
+        children=[{"age": None}, {"age": None}],
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Priya", type="adult"),
+        ],
+    )
+    question = next(
+        question
+        for question in generate_clarifying_questions([FIELD_TRAVELER_NAMES], e)
+    )
+    assert question.question == "Please provide the names of the two children travelling with you."
+
+
+def test_traveler_names_question_asks_for_remaining_adult():
+    e = EnquiryExtraction(
+        travelers=2,
+        adults=2,
+        traveler_details=[TravelerDetail(name="Rahul", type="adult")],
+    )
+    question = generate_clarifying_questions([FIELD_TRAVELER_NAMES], e)[0]
+    assert question.question == (
+        "Please provide the name of the remaining adult travelling with you."
+    )
+
+
+def test_traveler_names_question_requests_count_when_unknown():
+    question = generate_clarifying_questions(
+        [FIELD_TRAVELER_NAMES],
+        EnquiryExtraction(),
+    )[0]
+    assert question.question == (
+        "Please provide the total number of travellers and each traveller's name."
+    )
 
 
 def test_broad_date_window_does_not_replace_exact_dates():

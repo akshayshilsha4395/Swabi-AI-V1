@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.capabilities.enquiry.constants import TourGuide
 from app.capabilities.enquiry.schemas import (
     Child,
     ClarificationQuestion,
@@ -14,6 +15,7 @@ from app.capabilities.enquiry.schemas import (
     EnquiryExtractRequest,
     EnquiryRequirements,
     EnquiryUnderstandResponse,
+    TravelerDetail,
 )
 
 # ---------------------------------------------------------------------------
@@ -107,6 +109,33 @@ def test_requirements_accommodation_is_single_string():
     assert r.accommodation == "5-Star Hotel"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("English Speaking Guide", TourGuide.ENGLISH),
+        ("Local Language Guide", TourGuide.LOCAL_LANGUAGE),
+        ("Photography Guide", TourGuide.PHOTOGRAPHY),
+        ("Adventure Guide", TourGuide.ADVENTURE),
+        ("Optional", TourGuide.OPTIONAL),
+        ("Yes", None),
+        ("No", TourGuide.OPTIONAL),
+        ("Spanish Speaking Guide", None),
+    ],
+)
+def test_tour_guide_values_are_canonicalized_or_rejected(value, expected):
+    assert EnquiryRequirements(tour_guide=value).tour_guide == expected
+
+
+def test_traveler_detail_requires_a_name_and_supported_type():
+    detail = TravelerDetail(name=" Rahul ", type="adult")
+    assert detail.name == "Rahul"
+    assert detail.type == "adult"
+    with pytest.raises(ValidationError):
+        TravelerDetail(name="  ", type="adult")
+    with pytest.raises(ValidationError):
+        TravelerDetail(name="Rahul", type="guest")
+
+
 # ---------------------------------------------------------------------------
 # EnquiryExtraction
 # ---------------------------------------------------------------------------
@@ -150,6 +179,18 @@ def test_extraction_accepts_children_with_null_age():
     e = EnquiryExtraction(children=[{"age": None}])
     assert len(e.children) == 1
     assert e.children[0].age is None
+
+
+def test_extraction_accepts_named_adults_and_children():
+    e = EnquiryExtraction(
+        traveler_details=[
+            {"name": "Rahul", "type": "adult"},
+            {"name": "Aarav", "type": "child"},
+        ],
+        children=[{"age": 7}],
+    )
+    assert [detail.name for detail in e.traveler_details] == ["Rahul", "Aarav"]
+    assert e.children[0].age == 7
 
 
 # ---------------------------------------------------------------------------

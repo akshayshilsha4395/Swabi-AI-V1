@@ -127,6 +127,7 @@ FIELD_DURATION = "duration"
 FIELD_TRAVEL_DATE = "travel_date"
 FIELD_TRAVEL_DATE_END = "travel_date_end"
 FIELD_TRAVELERS = "travelers"
+FIELD_TRAVELER_NAMES = "traveler_names"
 FIELD_BUDGET = "budget"
 FIELD_ACCOMMODATION = "accommodation"
 FIELD_TRANSPORT = "transport"
@@ -135,17 +136,14 @@ FIELD_TOUR_GUIDE = "tour_guide"
 FIELD_ACTIVITIES = "activities"
 FIELD_SPECIAL_INSTRUCTIONS = "special_requests"
 
-# Explicit refusals are preserved in the extraction, but require a final
-# confirmation before an itinerary is considered complete.
+# Explicit accommodation, transport, and meal refusals require confirmation.
 UNCONFIRMED_NEGATIVE_VALUES: dict[str, tuple[str, ...]] = {
     FIELD_ACCOMMODATION: ("no accommodation required",),
     FIELD_TRANSPORT: ("no transport required",),
     FIELD_MEALS: ("no meals required",),
-    FIELD_TOUR_GUIDE: ("no",),
-    FIELD_SPECIAL_INSTRUCTIONS: ("no special requests",),
 }
 
-# The nine pieces of information needed to hand an enquiry to a travel
+# The ten pieces of information needed to hand an enquiry to a travel
 # provider.  Keep these names aligned with the response fields: consumers use
 # ``missing_fields`` to drive their follow-up UI.
 REQUIRED_FIELDS: tuple[str, ...] = (
@@ -158,6 +156,7 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     FIELD_TOUR_GUIDE,
     FIELD_ACTIVITIES,
     FIELD_SPECIAL_INSTRUCTIONS,
+    FIELD_TRAVELER_NAMES,
 )
 
 # Useful planning preferences, but not blockers for creating an enquiry.
@@ -175,5 +174,5 @@ OPTIONAL_FIELDS: tuple[str, ...] = (
 ASKABLE_FIELDS: tuple[str, ...] = REQUIRED_FIELDS + RECOMMENDED_FIELDS
 
 # There must be one question for each missing required field.  Do not cap this
-# below nine: doing so makes the response internally inconsistent.
+# below ten: doing so makes the response internally inconsistent.
 MAX_CLARIFYING_QUESTIONS = len(REQUIRED_FIELDS)
