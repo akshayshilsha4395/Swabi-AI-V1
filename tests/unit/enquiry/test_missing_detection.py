@@ -156,11 +156,11 @@ def test_empty_special_requests_are_missing():
     assert FIELD_SPECIAL_INSTRUCTIONS in detect_missing_fields(e)
 
 
-def test_explicit_no_special_requests_is_complete():
+def test_explicit_no_special_requests_requires_confirmation():
     e = EnquiryExtraction(
         requirements=EnquiryRequirements(special_requests="No special requests"),
     )
-    assert FIELD_SPECIAL_INSTRUCTIONS not in detect_missing_fields(e)
+    assert FIELD_SPECIAL_INSTRUCTIONS in detect_missing_fields(e)
 
 
 @pytest.mark.parametrize(

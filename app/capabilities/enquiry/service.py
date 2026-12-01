@@ -1129,8 +1129,8 @@ def detect_missing_fields(extraction: EnquiryExtraction) -> list[str]:
     """Return every genuinely unanswered required field, then recommendations.
 
     Explicit accommodation, transport, and meal refusals remain pending until
-    the traveller confirms them. A no-guide choice and a negative special-
-    requests answer are valid completed answers.
+    the traveller confirms them. A no-guide choice is a valid completed answer,
+    while a negative special-requests answer remains pending until confirmed.
     """
     missing: list[str] = []
     req = extraction.requirements

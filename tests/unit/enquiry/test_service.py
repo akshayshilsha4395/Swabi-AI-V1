@@ -811,7 +811,7 @@ def test_explicit_local_tour_guide_preserves_guide_type(patch_gateway, mock_gate
     assert "tour_guide" not in result.missing_fields
 
 
-def test_explicit_no_special_requirements_is_a_completed_answer(
+def test_explicit_no_special_requirements_requires_confirmation(
     patch_gateway,
     mock_gateway,
 ):
@@ -822,7 +822,7 @@ def test_explicit_no_special_requirements_is_a_completed_answer(
     result = svc.understand("No special requirements")
 
     assert result.extraction.requirements.special_requests == "No special requests"
-    assert "special_requests" not in result.missing_fields
+    assert "special_requests" in result.missing_fields
 
 
 @pytest.mark.parametrize(
@@ -1033,7 +1033,7 @@ def test_traveler_names_from_follow_up_preserve_previous_names(patch_gateway, mo
         "No specific instructions.",
     ],
 )
-def test_explicit_negative_special_request_answers_are_complete(
+def test_explicit_negative_special_request_answers_require_confirmation(
     patch_gateway,
     mock_gateway,
     message,
@@ -1043,7 +1043,15 @@ def test_explicit_negative_special_request_answers_are_complete(
     result = svc.understand(message)
 
     assert result.extraction.requirements.special_requests == "No special requests"
-    assert "special_requests" not in result.missing_fields
+    assert "special_requests" in result.missing_fields
+    question = next(
+        question
+        for question in result.clarifying_questions
+        if question.field == "special_requests"
+    )
+    assert question.question == (
+        "Please confirm that you have no special requirements or travel instructions."
+    )
 
 
 def test_explicit_special_request_is_complete(patch_gateway, mock_gateway):

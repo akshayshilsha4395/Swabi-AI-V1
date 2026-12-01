@@ -136,11 +136,13 @@ FIELD_TOUR_GUIDE = "tour_guide"
 FIELD_ACTIVITIES = "activities"
 FIELD_SPECIAL_INSTRUCTIONS = "special_requests"
 
-# Explicit accommodation, transport, and meal refusals require confirmation.
+# Explicit accommodation, transport, meal, and special-request refusals require
+# confirmation.
 UNCONFIRMED_NEGATIVE_VALUES: dict[str, tuple[str, ...]] = {
     FIELD_ACCOMMODATION: ("no accommodation required",),
     FIELD_TRANSPORT: ("no transport required",),
     FIELD_MEALS: ("no meals required",),
+    FIELD_SPECIAL_INSTRUCTIONS: ("no special requests",),
 }
 
 # The ten pieces of information needed to hand an enquiry to a travel
