@@ -142,12 +142,13 @@ def _extract_package_id(q: str) -> tuple[str | None, str | None]:
     return (None, match.group(0).upper()) if match else (None, None)
 
 
-# Supported by the backend: bookings = all|cancelled|pending|upcoming
+# Booking statuses understood from customer queries; the service only fetches
+# upcoming, completed, or cancelled bookings and clarifies for other statuses.
 _BOOKING_STATUS_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bcancel(?:l?ed)?\b", re.I), "cancelled"),
     (re.compile(r"\bcomplete(?:d)?\b", re.I), "completed"),
     (re.compile(r"\bpending\b", re.I), "pending"),
-    (re.compile(r"\bupcoming\b", re.I), "upcoming"),
+    (re.compile(r"\bupcomm?ing\b", re.I), "upcoming"),
 ]
 
 # Supported by the backend: payments = pending|completed|cancelled.
@@ -230,22 +231,27 @@ _MY_ENQUIRY_BIDS_CONTEXT = [
 
 _MY_BOOKINGS = [
     re.compile(r"\bmy\s+bookings?\b", re.I),
+    re.compile(
+        r"\b(?:show\s+(?:me\s+)?|list\s+|display\s+|get\s+)?"
+        r"(?:(?:my|all)\s+){1,2}(?:bookings?|trips?|packages?)\b",
+        re.I,
+    ),
     re.compile(r"\bbooking\s+status\b", re.I),
     re.compile(r"\bstatus\s+of\s+my\s+booking\b", re.I),
     re.compile(r"\bshow\s+(me\s+)?my\s+(bookings?|trips?)\b", re.I),
     re.compile(
-        r"\bmy\s+(upcoming|pending|cancel(?:l?ed)?|complete(?:d)?|past)"
+        r"\bmy\s+(upcomm?ing|pending|cancel(?:l?ed)?|complete(?:d)?|past)"
         r"\s+(bookings?|trips?)\b",
         re.I,
     ),
     re.compile(
         r"\bmy\s+(bookings?|trips?)\s+(?:that are\s+|with\s+status\s+)?"
-        r"(upcoming|pending|cancel(?:l?ed)?|complete(?:d)?)\b",
+        r"(upcomm?ing|pending|cancel(?:l?ed)?|complete(?:d)?)\b",
         re.I,
     ),
     re.compile(
         r"\bshow\s+(me\s+)?my\s+"
-        r"(upcoming|pending|cancel(?:l?ed)?|complete(?:d)?|past)\s+"
+        r"(upcomm?ing|pending|cancel(?:l?ed)?|complete(?:d)?|past)\s+"
         r"packages?\b",
         re.I,
     ),
