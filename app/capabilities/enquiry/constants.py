@@ -142,7 +142,10 @@ UNCONFIRMED_NEGATIVE_VALUES: dict[str, tuple[str, ...]] = {
     FIELD_ACCOMMODATION: ("no accommodation required",),
     FIELD_TRANSPORT: ("no transport required",),
     FIELD_MEALS: ("no meals required",),
-    FIELD_SPECIAL_INSTRUCTIONS: ("no special requests",),
+    FIELD_SPECIAL_INSTRUCTIONS: (
+        "no special requests",
+        "vegetarian meals; no other special requests",
+    ),
 }
 
 # The ten pieces of information needed to hand an enquiry to a travel

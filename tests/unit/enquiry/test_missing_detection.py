@@ -237,7 +237,7 @@ def test_traveler_names_question_asks_only_for_missing_children():
         question
         for question in generate_clarifying_questions([FIELD_TRAVELER_NAMES], e)
     )
-    assert question.question == "Please provide the names of the two children travelling with you."
+    assert question.question == "Please provide the names of the two children."
 
 
 def test_traveler_names_question_asks_for_remaining_adult():
@@ -248,7 +248,7 @@ def test_traveler_names_question_asks_for_remaining_adult():
     )
     question = generate_clarifying_questions([FIELD_TRAVELER_NAMES], e)[0]
     assert question.question == (
-        "Please provide the name of the remaining adult travelling with you."
+        "Please provide the name of the remaining adult."
     )
 
 
