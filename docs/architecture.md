@@ -1012,7 +1012,7 @@ when available and must use each source only for the information it supports.
 
 Example:
 
-`Show my latest bookings and explain the cancellation policy.`
+`Show my upcoming bookings and explain the cancellation policy.`
 
 - Live intent: `MY_BOOKINGS`
 - Live endpoint: `GET /api/bookings/my`

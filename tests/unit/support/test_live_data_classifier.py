@@ -18,8 +18,11 @@ from app.capabilities.support.live_data_classifier import (
     [
         # Original
         ("What are my bookings?", LiveDataIntent.MY_BOOKINGS),
+        ("Show me all my bookings", LiveDataIntent.MY_BOOKINGS),
+        ("Show me my all bookings", LiveDataIntent.MY_BOOKINGS),
         ("What is the status of my booking?", LiveDataIntent.MY_BOOKINGS),
         ("Show me my upcoming bookings", LiveDataIntent.MY_BOOKINGS),
+        ("Show me my upcomming bookings", LiveDataIntent.MY_BOOKINGS),
         ("my upcoming trips", LiveDataIntent.MY_BOOKINGS),
         ("What are my payments?", LiveDataIntent.MY_PAYMENTS),
         ("How much did I pay last month?", LiveDataIntent.MY_PAYMENTS),
@@ -70,6 +73,7 @@ def test_pending_packages_resolve_to_pending_customer_bookings():
         ("Show my complete bookings", "completed"),
         ("Show my completed bookings", "completed"),
         ("Show my upcoming bookings", "upcoming"),
+        ("Show my upcomming bookings", "upcoming"),
         ("Show my pending bookings", "pending"),
     ],
 )

@@ -11,7 +11,14 @@ never fabricated defaults.
 
 from __future__ import annotations
 
+import logging
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
+
+from app.capabilities.enquiry.constants import TourGuide
+
+logger = logging.getLogger(__name__)
 
 # Sub-objects
 
@@ -43,6 +50,21 @@ class Child(BaseModel):
     age: int | None = Field(default=None, ge=0, le=17)
 
 
+class TravelerDetail(BaseModel):
+    """A named traveller, parallel to the existing child age representation."""
+
+    name: str = Field(..., min_length=1)
+    type: Literal["adult", "child"]
+
+    @field_validator("name")
+    @classmethod
+    def validate_name_not_blank(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("traveller name must not be blank")
+        return normalized
+
+
 class EnquiryRequirements(BaseModel):
     """Mirrors CreateEnquiryDto.requirements."""
 
@@ -50,8 +72,29 @@ class EnquiryRequirements(BaseModel):
     meals: list[str] = Field(default_factory=list)
     transport: str | None = None  # DTO: single string
     activities: list[str] = Field(default_factory=list)
-    tour_guide: str | None = None  # no DTO slot; frontend maps
+    tour_guide: TourGuide | None = None  # no DTO slot; frontend maps
     special_requests: str | None = None
+
+    @field_validator("tour_guide", mode="before")
+    @classmethod
+    def validate_tour_guide(cls, value: object) -> TourGuide | None:
+        if value is None or isinstance(value, TourGuide):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().casefold()
+            for guide in TourGuide:
+                if normalized == guide.value.casefold():
+                    return guide
+            if normalized in {"yes", "true"}:
+                return None
+            if normalized in {"no", "false"}:
+                return TourGuide.OPTIONAL
+
+        logger.warning(
+            "Unsupported tour guide value omitted from enquiry extraction",
+            extra={"event": "enquiry_tour_guide_value_invalid"},
+        )
+        return None
 
 
 # Extraction - internal, structured LLM output
@@ -74,6 +117,7 @@ class EnquiryExtraction(BaseModel):
     travelers: int | None = Field(default=None, ge=1, le=50)
     adults: int | None = Field(default=None, ge=0, le=50)  # BRD
     children: list[Child] = Field(default_factory=list)  # BRD
+    traveler_details: list[TravelerDetail] = Field(default_factory=list, max_length=50)
 
     # Money
     budget: EnquiryBudget | None = None

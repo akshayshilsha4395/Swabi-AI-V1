@@ -125,6 +125,7 @@ def test_extraction_fields_locked():
         "travelers",
         "adults",
         "children",
+        "traveler_details",
         "budget",
         "budget_range_min",
         "budget_range_max",

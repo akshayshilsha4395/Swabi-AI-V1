@@ -50,6 +50,7 @@ from app.capabilities.support.live_data_classifier import (
     CUSTOMER_ONLY,
     VENDOR_ONLY,
     LiveDataIntent,
+    classify as classify_live_data,
 )
 from app.capabilities.support.live_data_format import (
     filter_package_payload_by_location,
@@ -94,6 +95,10 @@ _VERSION_UNAVAILABLE_MESSAGE = (
 )
 
 _SIGN_IN_MESSAGE = "Please sign in to view your live information."
+_BOOKING_STATUS_CLARIFICATION = (
+    "Which bookings would you like to see: upcoming, completed, or cancelled?"
+)
+_BOOKING_STATUS_FILTERS = {"upcoming", "completed", "cancelled"}
 
 _PUBLIC_INTENTS: set[LiveDataIntent] = {
     LiveDataIntent.PACKAGE_SEARCH,
@@ -578,6 +583,27 @@ def ask(
             conversation_history=request.conversation_history,
         )
     )
+    booking_intent = classify_live_data(request.question, audience)
+    if (
+        resolved.intent == LiveDataIntent.MY_BOOKINGS
+        or booking_intent.intent == LiveDataIntent.MY_BOOKINGS
+    ) and booking_intent.intent != LiveDataIntent.MY_BOOKING_DETAIL:
+        booking_status = booking_intent.entities.get("status")
+        if booking_status not in _BOOKING_STATUS_FILTERS:
+            log.info(
+                "support_booking_status_clarification",
+                extra={"q_hash": q_hash, "intent_source": resolved.source},
+            )
+            return SupportAskResponse(
+                answer=_BOOKING_STATUS_CLARIFICATION,
+                answer_type=AnswerType.ANSWERED,
+                citations=[],
+                confidence=1.0,
+                retrieval_mode_used="not_applicable",
+                knowledge_version="",
+                provider="",
+                prompt_version=SUPPORT_PROMPT_VERSION,
+            )
     requested_limit = getattr(resolved, "requested_limit", None)
     if not isinstance(requested_limit, int) or isinstance(requested_limit, bool):
         requested_limit = None

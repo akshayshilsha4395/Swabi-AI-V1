@@ -140,17 +140,28 @@ def test_llm_classified_cross_role_request_is_blocked_before_fetch(retriever):
 # ---------------------------------------------------------------------------
 
 
-def test_live_intent_without_jwt_returns_needs_live(retriever, patch_version_ok):
-    r = ask(
-        SupportAskRequest(
-            question="What are my bookings?",
-            audience=Audience.CUSTOMER,
-        ),
-        retriever=retriever,
-        user_jwt=None,
-    )
-    assert r.answer_type == AnswerType.NEEDS_LIVE_DATA
-    assert "sign in" in r.answer.lower()
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What are my bookings?",
+        "Show my pending bookings",
+        "Show me all my bookings",
+    ],
+)
+def test_booking_requests_without_supported_status_ask_for_filter(question):
+    with patch(
+        "app.capabilities.support.service.fetch_for_intent"
+    ) as fetch_for_intent:
+        r = ask(
+            SupportAskRequest(
+                question=question,
+                audience=Audience.CUSTOMER,
+            ),
+            user_jwt=None,
+        )
+    assert r.answer_type == AnswerType.ANSWERED
+    assert "upcoming, completed, or cancelled" in r.answer
+    fetch_for_intent.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +191,7 @@ def test_fetch_success_marks_live_data_used(retriever, patch_version_ok, patch_g
     ):
         r = ask(
             SupportAskRequest(
-                question="What are my bookings?",
+                question="What are my upcoming bookings?",
                 audience=Audience.CUSTOMER,
             ),
             retriever=retriever,
@@ -411,7 +422,10 @@ def test_policy_and_booking_status_uses_rag_and_live_api(
     ) as fetch_for_intent:
         response = ask(
             SupportAskRequest(
-                question=("What is the cancellation policy and what is the status of my booking?"),
+                question=(
+                    "What is the cancellation policy and what is the status of my "
+                    "upcoming booking?"
+                ),
                 audience=Audience.CUSTOMER,
             ),
             retriever=retriever,

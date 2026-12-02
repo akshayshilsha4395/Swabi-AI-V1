@@ -20,16 +20,17 @@ from datetime import date, datetime
 
 from app.capabilities.enquiry.constants import (
     FIELD_ACCOMMODATION,
+    FIELD_ACTIVITIES,
     FIELD_BUDGET,
     FIELD_DESTINATION,
     FIELD_DURATION,
-    FIELD_ACTIVITIES,
     FIELD_MEALS,
     FIELD_SPECIAL_INSTRUCTIONS,
     FIELD_TOUR_GUIDE,
     FIELD_TRANSPORT,
     FIELD_TRAVEL_DATE,
     FIELD_TRAVEL_DATE_END,
+    FIELD_TRAVELER_NAMES,
     FIELD_TRAVELERS,
     FIELD_WHEN,
     MAX_CLARIFYING_QUESTIONS,
@@ -37,6 +38,7 @@ from app.capabilities.enquiry.constants import (
     UNCONFIRMED_NEGATIVE_VALUES,
     EnquiryFlag,
     PropertyType,
+    TourGuide,
     Transport,
     TripType,
 )
@@ -45,12 +47,13 @@ from app.capabilities.enquiry.prompts import (
     ENQUIRY_SYSTEM_PROMPT,
 )
 from app.capabilities.enquiry.schemas import (
-    ClarificationQuestion,
     Child,
+    ClarificationQuestion,
     DateFlexibility,
     EnquiryBudget,
     EnquiryExtraction,
     EnquiryUnderstandResponse,
+    TravelerDetail,
 )
 from app.llm.gateway import LLMGateway
 
@@ -117,7 +120,7 @@ _FLEX_WINDOW_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _ROOM_COUNT_PATTERN = re.compile(
-    r"\b(?P<count>\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    r"\b(?P<count>\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s+"
     r"(?:(?P<family>family)\s+)?rooms?\b",
     re.IGNORECASE,
 )
@@ -146,9 +149,13 @@ _QUESTION_TEMPLATES: dict[str, str] = {
     FIELD_ACCOMMODATION: "What type of accommodation would you prefer: budget hotel, 3-star, 4-star, luxury hotel, resort, or homestay?",
     FIELD_TRANSPORT: "What transport would you prefer?",
     FIELD_MEALS: "What meal arrangement would you prefer: breakfast only, breakfast and dinner, all meals, or no meals?",
-    FIELD_TOUR_GUIDE: "Would you like a professional tour guide, a local guide, or would you prefer to explore independently?",
+    FIELD_TOUR_GUIDE: (
+        "Which type of tour guide would you prefer: English Speaking Guide, "
+        "Local Language Guide, Photography Guide, Adventure Guide, or Optional?"
+    ),
     FIELD_ACTIVITIES: "What sightseeing or activities would you like to include?",
     FIELD_SPECIAL_INSTRUCTIONS: "Do you have any special requirements or travel instructions, or should we proceed without any special requests?",
+    FIELD_TRAVELER_NAMES: "Please provide the name of every traveller travelling with you.",
 }
 
 _NEGATIVE_CONFIRMATION_TEMPLATES: dict[str, str] = {
@@ -485,6 +492,7 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
 
     _preserve_extraction_details(extraction)
     _apply_explicit_negative_preferences(message, extraction)
+    _preserve_vegetarian_meals(message, extraction)
     _validate_tour_guide_evidence(message, extraction)
     _extract_property_preferences(message, extraction)
     _infer_city_sightseeing(message, extraction)
@@ -613,7 +621,11 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
         req.transport = "Airport Transfers"
     elif re.search(r"\bprivate\s+transport(?:ation)?\b", message, re.IGNORECASE):
         req.transport = "Private Transportation"
-    elif re.search(r"\blocal\s+transport(?:ation)?\b", message, re.IGNORECASE):
+    elif re.search(
+        r"\b(?:local|public)\s+(?:transport(?:ation)?|transit)\b",
+        message,
+        re.IGNORECASE,
+    ):
         req.transport = "Local Transportation"
 
     # A specific photography request subsumes the generic activity. Keep one
@@ -632,7 +644,9 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     room_match = _ROOM_COUNT_PATTERN.search(message)
     if room_match:
         count = room_match.group("count").casefold()
-        extraction.rooms = int(count) if count.isdigit() else _NUMBER_WORDS[count]
+        extraction.rooms = 1 if count == "single" else (
+            int(count) if count.isdigit() else _NUMBER_WORDS[count]
+        )
 
     if extraction.duration_days is not None and extraction.duration_days > 0:
         if extraction.duration_nights is None:
@@ -723,27 +737,41 @@ def _canonicalize_activities(activities: list[str]) -> list[str]:
 
 
 def _validate_tour_guide_evidence(message: str, extraction: EnquiryExtraction) -> None:
-    """Keep guide preferences only when the message supports their detail."""
+    """Keep only an explicitly supported frontend guide selection."""
     req = extraction.requirements
-    if not req.tour_guide:
-        return
-
     normalized = message.casefold()
-    if not re.search(r"\b(?:tour\s+)?guide\b|\bexplore\s+independently\b", normalized):
+    mentions_guide = bool(
+        re.search(r"\b(?:tour\s+)?guide\b|\bexplore\s+independently\b", normalized)
+    )
+    explicitly_no_guide = bool(
+        re.search(
+            r"\b(?:no|without|don't need|do not need|don't want|do not want)\s+"
+            r"(?:a\s+)?(?:tour\s+)?guide\b|\bexplore\s+independently\b",
+            normalized,
+        )
+        or re.fullmatch(r"\s*(?:no|no thanks|no, thanks)\s*[.!]?\s*", normalized)
+    )
+    if explicitly_no_guide:
+        req.tour_guide = TourGuide.OPTIONAL
+        return
+    if not mentions_guide and not re.fullmatch(r"\s*optional\s*[.!]?\s*", normalized):
         req.tour_guide = None
         return
-    if re.search(r"\b(?:no|without|don't need|do not need)\s+(?:a\s+)?(?:tour\s+)?guide\b", normalized):
-        req.tour_guide = "No"
-    elif re.search(r"\benglish(?:[- ]speaking)?\s+guide\b", normalized):
-        req.tour_guide = "English Speaking Guide"
+    if re.search(r"\benglish(?:[- ]speaking)?\s+(?:tour\s+)?guide\b", normalized):
+        req.tour_guide = TourGuide.ENGLISH
     elif re.search(r"\blocal(?:[- ]language)?\s+(?:tour\s+)?guide\b", normalized):
-        req.tour_guide = "Local Language Guide"
-    elif re.search(r"\b(?:photography|adventure)\s+guide\b", normalized):
-        # The model may preserve this supported, explicitly qualified value.
-        pass
+        req.tour_guide = TourGuide.LOCAL_LANGUAGE
+    elif re.search(r"\bphotography\s+(?:tour\s+)?guide\b", normalized):
+        req.tour_guide = TourGuide.PHOTOGRAPHY
+    elif re.search(r"\badventure\s+(?:tour\s+)?guide\b", normalized):
+        req.tour_guide = TourGuide.ADVENTURE
+    elif re.search(
+        r"\boptional\s+(?:tour\s+)?guide\b|\bguide\s+is\s+optional\b",
+        normalized,
+    ) or re.fullmatch(r"\s*optional\s*[.!]?\s*", normalized):
+        req.tour_guide = TourGuide.OPTIONAL
     else:
-        # A requested guide is affirmative, but its language/type is unknown.
-        req.tour_guide = "Yes"
+        req.tour_guide = None
 
 
 def _extract_property_preferences(message: str, extraction: EnquiryExtraction) -> None:
@@ -794,10 +822,12 @@ def _apply_explicit_negative_preferences(message: str, extraction: EnquiryExtrac
     if re.search(r"\b(?:no|without|don't need|do not need)\s+(?:any\s+)?meals?\b", normalized):
         req.meals = ["No Meals Required"]
     if re.search(r"\b(?:no|without|don't need|do not need)\s+(?:a\s+)?(?:tour\s+)?guide\b", normalized):
-        req.tour_guide = "No"
+        req.tour_guide = TourGuide.OPTIONAL
     if re.search(
         r"\b(?:no|none|without)\s+(?:special\s+)?(?:requests?|requirements?|instructions?)\b"
-        r"|\bno\s+special\s+(?:requirements?|instructions?)\b",
+        r"|\bno\s+special\s+(?:requirements?|instructions?)\b"
+        r"|\bno\s+specific\s+(?:requirements?|instructions?)\b"
+        r"|\bnothing\s+additional\b",
         normalized,
     ):
         req.special_requests = "No special requests"
@@ -848,6 +878,91 @@ def _money_value(match: re.Match[str]) -> float:
     return amount
 
 
+def _preserve_vegetarian_meals(message: str, extraction: EnquiryExtraction) -> None:
+    if not re.search(r"\bvegetarian\b", message, re.IGNORECASE):
+        return
+
+    special_requests = extraction.requirements.special_requests
+    if not special_requests:
+        extraction.requirements.special_requests = "Vegetarian meals"
+    elif "vegetarian" not in special_requests.casefold():
+        if special_requests.casefold() in {"no special requests", "no special requirements"}:
+            extraction.requirements.special_requests = (
+                "Vegetarian meals; no other special requests"
+            )
+        else:
+            extraction.requirements.special_requests = (
+                f"{special_requests.rstrip(' .;')}; Vegetarian meals"
+            )
+
+
+def _normalize_trip_type(message: str, extraction: EnquiryExtraction) -> None:
+    family_pattern = (
+        r"\b(?:honeymoon|famil(?:y|ies)|brothers?|sisters?|siblings?|parents?|"
+        r"mother|father|sons?|daughters?|wife|husband|spouse|cousins?|"
+        r"uncles?|aunts?|grandparents?)\b"
+    )
+    solo_pattern = r"\bsolo\b|\balone\b|\bby\s+myself\b"
+
+    if re.search(family_pattern, message, re.IGNORECASE) or extraction.trip_type in {
+        TripType.FAMILY.value,
+        TripType.HONEYMOON.value,
+    }:
+        extraction.trip_type = TripType.FAMILY.value
+    elif (
+        extraction.travelers == 1
+        or re.search(solo_pattern, message, re.IGNORECASE)
+        or extraction.trip_type == TripType.MYSELF.value
+    ):
+        extraction.trip_type = TripType.MYSELF.value
+    else:
+        extraction.trip_type = TripType.OTHERS.value
+
+
+def _budget_scope_from_message(message: str, travelers: int | None) -> bool | None:
+    scope_match = re.search(
+        r"[^.;!?]{0,180}\bbudget\b[^.;!?]{0,180}",
+        message,
+        re.IGNORECASE,
+    )
+    context = scope_match.group() if scope_match is not None else message
+
+    if re.search(
+        r"\bper\s+person\b|\bper\s+travell?er\b|\beach\b",
+        context,
+        re.IGNORECASE,
+    ):
+        return True
+    if re.search(
+        r"\btotal\b|\bfor\s+both\s+of\s+us\b|\bwhole\s+group\b"
+        r"|\bentire\s+group\b|\bfor\s+all\s+of\s+us\b",
+        context,
+        re.IGNORECASE,
+    ):
+        return False
+    if travelers == 1:
+        return True
+    return None
+
+
+def _apply_budget_scope_fallback(message: str, extraction: EnquiryExtraction) -> None:
+    if extraction.budget is None:
+        return
+
+    is_per_person = _budget_scope_from_message(message, extraction.travelers)
+    budget_was_mentioned = re.search(r"\bbudget\b", message, re.IGNORECASE) is not None
+    if is_per_person is not None or budget_was_mentioned:
+        extraction.budget.is_per_person = is_per_person
+    if is_per_person is None and budget_was_mentioned and extraction.description:
+        extraction.description = re.sub(
+            r"\b(?:total|group|whole[- ]group|entire[- ]group|per[- ]person|"
+            r"per[- ]travell?er)\s+(?=budget\b)",
+            "",
+            extraction.description,
+            flags=re.IGNORECASE,
+        )
+
+
 def _apply_budget_fallback(
     message: str,
     extraction: EnquiryExtraction,
@@ -861,10 +976,13 @@ def _apply_budget_fallback(
         message,
         re.IGNORECASE,
     )
+    context = budget_match.group() if budget_match is not None else message
+    is_per_person = _budget_scope_from_message(message, extraction.travelers)
+    if (is_per_person is not None or budget_match is not None) and extraction.budget is not None:
+        extraction.budget.is_per_person = is_per_person
     if budget_match is None:
         return
 
-    context = budget_match.group()
     amounts = list(re.finditer(_MONEY_TOKEN, context, re.IGNORECASE))
 
     if not amounts:
@@ -884,18 +1002,6 @@ def _apply_budget_fallback(
         currency = "USD"
     elif re.search(r"\bEUR\b|€", context, re.IGNORECASE):
         currency = "EUR"
-
-    is_per_person = None
-
-    if re.search(r"\bper\s+person\b|\beach\b", context, re.IGNORECASE):
-        is_per_person = True
-    elif re.search(
-        r"\btotal\b|\bfor\s+both\s+of\s+us\b|\bwhole\s+group\b"
-        r"|\bentire\s+group\b|\bfor\s+all\s+of\s+us\b",
-        context,
-        re.IGNORECASE,
-    ):
-        is_per_person = False
 
     # Detect ranges without embedding _MONEY_TOKEN into another regex.
     # This avoids duplicate named-group errors if _MONEY_TOKEN defines
@@ -977,6 +1083,15 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
 
     if adult_match:
         extraction.adults = number(adult_match.group("count"))
+    elif (
+        extraction.travelers is not None
+        and len(_valid_traveler_details(extraction)) == extraction.travelers
+    ):
+        extraction.adults = sum(
+            detail.type == "adult" for detail in _valid_traveler_details(extraction)
+        )
+    elif not re.search(r"\badults?\b", message, re.IGNORECASE):
+        extraction.adults = None
 
     explicit_child_count = number(child_match.group("count")) if child_match else None
     ages_match = re.search(
@@ -1004,14 +1119,149 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
             _append_unique(extraction.flags, EnquiryFlag.TRAVELLER_COUNT_REVIEW.value)
     elif explicit_total is not None:
         extraction.travelers = explicit_total
+    elif extraction.travelers is None and _is_first_person_solo_request(message):
+        extraction.travelers = 1
+
+
+def _is_first_person_solo_request(message: str) -> bool:
+    if re.search(r"\b(?:solo|alone|by myself)\b", message, re.IGNORECASE):
+        return True
+
+    first_person_trip = re.search(
+        r"\bI\s+(?:want|would like|plan|am planning|intend|hope|need)\s+to\s+"
+        r"(?:travel|go|visit)\b",
+        message,
+        re.IGNORECASE,
+    )
+    if first_person_trip is None:
+        return False
+
+    group_context = re.search(
+        r"\b(?:we|us|our|group|party|family|families|friends|couple|"
+        r"two of us|three of us|four of us)\b"
+        r"|\b(?:with|and)\s+(?:my|our|the|a|an)\s+"
+        r"(?:brothers?|sisters?|siblings?|parents?|mother|father|sons?|"
+        r"daughters?|wife|husband|spouse|friends?|people|travellers?|travelers?)\b"
+        r"|\bme\s+and\b",
+        message,
+        re.IGNORECASE,
+    )
+    return group_context is None
+
+
+def _valid_traveler_details(extraction: EnquiryExtraction) -> list[TravelerDetail]:
+    """Return each supplied traveller name, including distinct travellers with the same name."""
+    return [detail for detail in extraction.traveler_details if detail.name.strip()]
+
+
+def _expected_traveler_composition(
+    extraction: EnquiryExtraction,
+) -> tuple[int | None, int | None]:
+    """Return expected adult/child name counts when the enquiry states them."""
+    total = extraction.travelers
+    adults = extraction.adults
+    children = len(extraction.children) if extraction.children else None
+
+    if total is not None:
+        if adults is not None and children is None:
+            children = max(total - adults, 0)
+        elif children is not None and adults is None:
+            adults = max(total - children, 0)
+
+    return adults, children
+
+
+def _traveler_names_complete(extraction: EnquiryExtraction) -> bool:
+    if extraction.travelers is None:
+        return False
+
+    details = _valid_traveler_details(extraction)
+    if len(details) != extraction.travelers:
+        return False
+
+    expected_adults, expected_children = _expected_traveler_composition(extraction)
+    actual_adults = sum(detail.type == "adult" for detail in details)
+    if expected_adults is not None and actual_adults != expected_adults:
+        return False
+    actual_children = sum(detail.type == "child" for detail in details)
+    if expected_children is not None and actual_children != expected_children:
+        return False
+    return True
+
+
+def _count_word(count: int) -> str:
+    return {
+        1: "one",
+        2: "two",
+        3: "three",
+        4: "four",
+        5: "five",
+        6: "six",
+        7: "seven",
+        8: "eight",
+        9: "nine",
+        10: "ten",
+    }.get(count, str(count))
+
+
+def _traveler_names_question(extraction: EnquiryExtraction | None) -> str:
+    if extraction is None or extraction.travelers is None:
+        return "Please provide the total number of travellers and each traveller's name."
+
+    details = _valid_traveler_details(extraction)
+    if len(details) > extraction.travelers:
+        return (
+            f"You provided names for {len(details)} travellers but stated "
+            f"{_count_word(extraction.travelers)} travellers. Please confirm the name "
+            "of every traveller."
+        )
+    if extraction.travelers == 1 and not details:
+        return "Please provide your name."
+
+    expected_adults, expected_children = _expected_traveler_composition(extraction)
+    actual_adults = sum(detail.type == "adult" for detail in details)
+    actual_children = sum(detail.type == "child" for detail in details)
+    missing_groups: list[tuple[int, str]] = []
+    if expected_adults is not None and actual_adults < expected_adults:
+        missing_groups.append((expected_adults - actual_adults, "adult"))
+    if expected_children is not None and actual_children < expected_children:
+        missing_groups.append((expected_children - actual_children, "child"))
+
+    if missing_groups:
+        descriptions = []
+        for count, kind in missing_groups:
+            if count == 1:
+                noun = "adult" if kind == "adult" else "child"
+                descriptions.append(f"the name of the remaining {noun}")
+            else:
+                plural = "adults" if kind == "adult" else "children"
+                descriptions.append(f"the names of the {_count_word(count)} {plural}")
+        return f"Please provide {' and '.join(descriptions)}."
+
+    if not details:
+        other_travelers = extraction.travelers - 1
+        if other_travelers == 1:
+            return "Please provide your name and the name of the other traveller."
+        return (
+            f"Please provide your name and the names of the other "
+            f"{_count_word(other_travelers)} travellers."
+        )
+
+    remaining = max(extraction.travelers - len(details), 0)
+    if remaining == 1:
+        return "Please provide the name of the remaining traveller."
+    return (
+        f"Please provide the names of the remaining {_count_word(remaining)} "
+        "travellers."
+    )
 
 
 def detect_missing_fields(extraction: EnquiryExtraction) -> list[str]:
     """Return every genuinely unanswered required field, then recommendations.
 
-    Explicit negative preferences are retained but remain pending until the
-    traveller confirms the refusal. This keeps a one-question confirmation
-    loop without discarding what the traveller already said.
+    Explicit accommodation, transport, and meal refusals remain pending until
+    the traveller confirms them. A no-guide choice is a valid completed answer,
+    while a negative special-requests answer remains pending until confirmed.
     """
     missing: list[str] = []
     req = extraction.requirements
@@ -1043,6 +1293,9 @@ def detect_missing_fields(extraction: EnquiryExtraction) -> list[str]:
     if _field_needs_confirmation(FIELD_SPECIAL_INSTRUCTIONS, req.special_requests):
         missing.append(FIELD_SPECIAL_INSTRUCTIONS)
 
+    if not _traveler_names_complete(extraction):
+        missing.append(FIELD_TRAVELER_NAMES)
+
     return missing
 
 
@@ -1069,6 +1322,14 @@ def generate_clarifying_questions(
 
     questions: list[ClarificationQuestion] = []
     for field in fields_to_ask:
+        if field == FIELD_TRAVELER_NAMES:
+            questions.append(
+                ClarificationQuestion(
+                    field=field,
+                    question=_traveler_names_question(extraction),
+                )
+            )
+            continue
         value = _required_field_value(extraction, field) if extraction else None
         template = (
             _NEGATIVE_CONFIRMATION_TEMPLATES.get(field)
@@ -1102,7 +1363,7 @@ def _required_field_value(extraction: EnquiryExtraction | None, field: str) -> o
 
 
 def _completeness(missing: list[str]) -> float:
-    """Fraction of the nine required fields that are complete."""
+    """Fraction of the ten required fields that are complete."""
     required_missing = sum(1 for f in missing if f in REQUIRED_FIELDS)
     return round(1.0 - (required_missing / len(REQUIRED_FIELDS)), 4)
 
@@ -1155,6 +1416,21 @@ def _merge_with_previous(
             if item not in existing:
                 existing.append(item)
 
+    existing_names: dict[str, list[int]] = {}
+    for index, detail in enumerate(merged.traveler_details):
+        existing_names.setdefault(detail.name.casefold(), []).append(index)
+    consumed_names: dict[str, int] = {}
+    for detail in update.traveler_details:
+        name_key = detail.name.casefold()
+        consumed = consumed_names.get(name_key, 0)
+        matches = existing_names.get(name_key, [])
+        if consumed < len(matches):
+            merged.traveler_details[matches[consumed]] = detail
+        else:
+            existing_names.setdefault(name_key, []).append(len(merged.traveler_details))
+            merged.traveler_details.append(detail)
+        consumed_names[name_key] = consumed + 1
+
     for field in (
         "accommodation", "transport", "tour_guide", "special_requests",
     ):
@@ -1196,14 +1472,16 @@ def understand(
 
     _apply_date_guard(message, extraction)
     _apply_flexibility_window(message, extraction)
-    _apply_budget_fallback(message, extraction)
     _apply_traveler_consistency(message, extraction)
+    _apply_budget_fallback(message, extraction)
     _apply_semantic_preservation(message, extraction)
     _apply_currency_hint(extraction, currency_hint)
     if previous_extraction is not None:
         extraction = _merge_with_previous(previous_extraction, extraction)
         _apply_traveler_consistency(message, extraction)
         _preserve_extraction_details(extraction)
+    _apply_budget_scope_fallback(message, extraction)
+    _normalize_trip_type(message, extraction)
 
     # Always use a deterministic title instead of trusting inconsistent
     # free-form LLM title generation.

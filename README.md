@@ -555,10 +555,10 @@ The service then:
 For example:
 
 **Question:**
-"Show my latest bookings and explain the cancellation policy."
+"Show my upcoming bookings and explain the cancellation policy."
 
 Expected behavior:
-- Fetch the customer's bookings through `GET /api/bookings/my`.
+- Fetch the customer's upcoming bookings through `GET /api/bookings/my`.
 - Retrieve the applicable cancellation policy from the knowledge base.
 - Generate one answer containing the booking information and policy explanation.
 - Include citations for the knowledge-based policy information.

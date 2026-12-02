@@ -72,8 +72,10 @@ classify the live-data part and set requires_knowledge=true.
 CUSTOMER INTENTS (only meaningful when audience is "customer"):
 - my_bookings: list or filter the user's own bookings or trips.
   Normalize cancel/canceled/cancelled to "cancelled", complete/completed
-  to "completed", and extract pending or upcoming as those canonical
-  status values when the user asks for that booking status.
+  to "completed", and upcoming (including the common misspelling
+  "upcomming") to those canonical status values when the user asks for that
+  booking status. Do not treat pending or all as a supported booking filter.
+  If no supported booking status is requested, leave the status entity empty.
 - my_booking_detail: details or status for one specific booking.
   Extract its UUID as "booking_id" when present. Do not use a booking code
   as a UUID.
@@ -149,8 +151,8 @@ Output: {"intent":"my_bookings","entities":{},"requested_limit":null,
          "requires_knowledge":false,"knowledge_query":null,"confidence":0.95}
 
 Audience: customer
-Question: "Show my pending packages"
-Output: {"intent":"my_bookings","entities":{"status":"pending"},
+Question: "Show my bookings"
+Output: {"intent":"my_bookings","entities":{},
          "requested_limit":null,"requires_knowledge":false,
          "knowledge_query":null,"confidence":0.92}
 
