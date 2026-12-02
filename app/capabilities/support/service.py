@@ -51,6 +51,7 @@ from app.capabilities.support.live_data_classifier import (
     VENDOR_ONLY,
     LiveDataIntent,
     classify as classify_live_data,
+    extract_booking_status,
 )
 from app.capabilities.support.live_data_format import (
     filter_package_payload_by_location,
@@ -96,9 +97,16 @@ _VERSION_UNAVAILABLE_MESSAGE = (
 
 _SIGN_IN_MESSAGE = "Please sign in to view your live information."
 _BOOKING_STATUS_CLARIFICATION = (
-    "Which bookings would you like to see: upcoming, completed, or cancelled?"
+    "Which bookings would you like to see: pending, upcoming, ongoing, "
+    "completed, or cancelled?"
 )
-_BOOKING_STATUS_FILTERS = {"upcoming", "completed", "cancelled"}
+_BOOKING_STATUS_FILTERS = {
+    "pending",
+    "upcoming",
+    "ongoing",
+    "completed",
+    "cancelled",
+}
 
 _PUBLIC_INTENTS: set[LiveDataIntent] = {
     LiveDataIntent.PACKAGE_SEARCH,
@@ -584,11 +592,11 @@ def ask(
         )
     )
     booking_intent = classify_live_data(request.question, audience)
+    booking_status = extract_booking_status(request.question)
     if (
         resolved.intent == LiveDataIntent.MY_BOOKINGS
         or booking_intent.intent == LiveDataIntent.MY_BOOKINGS
     ) and booking_intent.intent != LiveDataIntent.MY_BOOKING_DETAIL:
-        booking_status = booking_intent.entities.get("status")
         if booking_status not in _BOOKING_STATUS_FILTERS:
             log.info(
                 "support_booking_status_clarification",
@@ -694,6 +702,11 @@ def ask(
                     **resolved.entities,
                     **({"limit": requested_limit} if requested_limit is not None else {}),
                 }
+                if (
+                    resolved.intent == LiveDataIntent.MY_BOOKINGS
+                    and booking_status in _BOOKING_STATUS_FILTERS
+                ):
+                    fetch_entities["status"] = booking_status
                 package_search_query = None
                 if resolved.intent == LiveDataIntent.PACKAGE_SEARCH:
                     package_search_query = resolved.entities.get(

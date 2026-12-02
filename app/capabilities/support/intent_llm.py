@@ -62,20 +62,23 @@ When requires_knowledge is true, extract only the static-knowledge part into
 knowledge_query. Keep the original meaning and do not add facts or answer it.
 
 Use the recent conversation to resolve short follow-ups such as "only two",
-"the cheaper ones", or "what about my last payment". Do not carry forward a
-destination or filter when the user changes the subject. If a number clearly
-limits a requested list, return it as requested_limit. Never treat a budget,
-date, traveler count, package code, or booking ID as a result limit.
+"the cheaper ones", or "now show me upcoming". For follow-ups, use history to
+resolve the missing topic, but prefer any explicit filter in the current
+question over the previous filter. Do not carry forward a destination or
+filter when the user changes the subject. If a number clearly limits a
+requested list, return it as requested_limit. Never treat a budget, date,
+traveler count, package code, or booking ID as a result limit.
 When the user combines a knowledge question with a live-data request,
 classify the live-data part and set requires_knowledge=true.
 
 CUSTOMER INTENTS (only meaningful when audience is "customer"):
 - my_bookings: list or filter the user's own bookings or trips.
-  Normalize cancel/canceled/cancelled to "cancelled", complete/completed
-  to "completed", and upcoming (including the common misspelling
-  "upcomming") to those canonical status values when the user asks for that
-  booking status. Do not treat pending or all as a supported booking filter.
-  If no supported booking status is requested, leave the status entity empty.
+  Supported status filters are pending, upcoming, ongoing, completed, and
+  cancelled. Normalize cancel/canceled to "cancelled", complete to
+  "completed", and upcomming to "upcoming". For a follow-up, extract the
+  current question's status when stated; do not reuse an old status when the
+  current question does not specify one. If no status is clear, leave the
+  status entity empty.
 - my_booking_detail: details or status for one specific booking.
   Extract its UUID as "booking_id" when present. Do not use a booking code
   as a UUID.

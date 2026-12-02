@@ -7,12 +7,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.capabilities.support.live_data_classifier import LiveDataIntent
+from app.capabilities.support.intent_resolver import ResolvedIntent
 from app.capabilities.support.schemas import (
     AnswerType,
+    ConversationTurn,
     LLMAnswerOutput,
     SupportAskRequest,
 )
-from app.capabilities.support.service import ask
+from app.capabilities.support.service import SupportAskPlan, ask
 from app.rag.schemas import Audience, RetrievedChunk
 
 
@@ -144,7 +146,6 @@ def test_llm_classified_cross_role_request_is_blocked_before_fetch(retriever):
     "question",
     [
         "What are my bookings?",
-        "Show my pending bookings",
         "Show me all my bookings",
     ],
 )
@@ -160,7 +161,163 @@ def test_booking_requests_without_supported_status_ask_for_filter(question):
             user_jwt=None,
         )
     assert r.answer_type == AnswerType.ANSWERED
-    assert "upcoming, completed, or cancelled" in r.answer
+    assert r.answer == (
+        "Which bookings would you like to see: pending, upcoming, ongoing, "
+        "completed, or cancelled?"
+    )
+    fetch_for_intent.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["pending", "ongoing"])
+def test_supported_booking_status_does_not_ask_for_clarification(status):
+    with patch(
+        "app.capabilities.support.service.fetch_for_intent"
+    ) as fetch_for_intent:
+        r = ask(
+            SupportAskRequest(
+                question=f"Show my {status} bookings",
+                audience=Audience.CUSTOMER,
+            ),
+            user_jwt=None,
+        )
+
+    assert r.answer_type == AnswerType.NEEDS_LIVE_DATA
+    assert r.answer == "Please sign in to view your live information."
+    fetch_for_intent.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["pending", "upcoming", "ongoing", "completed", "cancelled"],
+)
+def test_booking_status_is_forwarded_to_live_fetch(status, patch_gateway):
+    resolved = ResolvedIntent(
+        intent=LiveDataIntent.MY_BOOKINGS,
+        source="llm",
+    )
+    plan = SupportAskPlan(resolved=resolved, greeting_checked=True)
+    with patch(
+        "app.capabilities.support.service.fetch_for_intent",
+        return_value=("GET /api/bookings/my", {"bookings": [], "total": 0}),
+    ) as fetch_for_intent:
+        ask(
+            SupportAskRequest(
+                question=f"Provide me my {status} bookings",
+                audience=Audience.CUSTOMER,
+            ),
+            user_jwt="jwt-x",
+            plan=plan,
+        )
+
+    fetch_for_intent.assert_called_once_with(
+        LiveDataIntent.MY_BOOKINGS,
+        user_jwt="jwt-x",
+        entities={"status": status},
+    )
+
+
+def test_booking_follow_up_uses_current_filter_with_history(patch_gateway):
+    question = "Now show me upcoming"
+    history = [
+        ConversationTurn(role="user", content="Show me my pending bookings."),
+        ConversationTurn(
+            role="assistant",
+            content="You have 2 pending bookings.",
+        ),
+    ]
+    resolver = MagicMock()
+    resolver.resolve.return_value = ResolvedIntent(
+        intent=LiveDataIntent.MY_BOOKINGS,
+        entities={"status": "pending"},
+        source="llm",
+    )
+    with (
+        patch("app.capabilities.support.service._get_resolver", return_value=resolver),
+        patch(
+            "app.capabilities.support.service.fetch_for_intent",
+            return_value=("GET /api/bookings/my", {"bookings": [], "total": 0}),
+        ) as fetch_for_intent,
+    ):
+        ask(
+            SupportAskRequest(
+                question=question,
+                audience=Audience.CUSTOMER,
+                conversation_history=history,
+            ),
+            user_jwt="jwt-x",
+        )
+
+    resolver.resolve.assert_called_once_with(
+        question,
+        "customer",
+        conversation_history=history,
+    )
+    fetch_for_intent.assert_called_once_with(
+        LiveDataIntent.MY_BOOKINGS,
+        user_jwt="jwt-x",
+        entities={"status": "upcoming"},
+    )
+
+
+def test_booking_follow_up_without_filter_does_not_reuse_previous_status():
+    resolver = MagicMock()
+    resolver.resolve.return_value = ResolvedIntent(
+        intent=LiveDataIntent.MY_BOOKINGS,
+        entities={"status": "pending"},
+        source="llm",
+    )
+    with (
+        patch("app.capabilities.support.service._get_resolver", return_value=resolver),
+        patch("app.capabilities.support.service.fetch_for_intent") as fetch_for_intent,
+    ):
+        response = ask(
+            SupportAskRequest(
+                question="Show me those instead",
+                audience=Audience.CUSTOMER,
+                conversation_history=[
+                    ConversationTurn(
+                        role="user",
+                        content="Show me my pending bookings.",
+                    ),
+                    ConversationTurn(
+                        role="assistant",
+                        content="You have 2 pending bookings.",
+                    ),
+                ],
+            ),
+            user_jwt="jwt-x",
+        )
+
+    assert response.answer == (
+        "Which bookings would you like to see: pending, upcoming, ongoing, "
+        "completed, or cancelled?"
+    )
+    fetch_for_intent.assert_not_called()
+
+
+def test_ambiguous_booking_filters_ask_for_clarification():
+    resolver = MagicMock()
+    resolver.resolve.return_value = ResolvedIntent(
+        intent=LiveDataIntent.MY_BOOKINGS,
+        entities={"status": "pending"},
+        source="llm",
+    )
+    with (
+        patch("app.capabilities.support.service._get_resolver", return_value=resolver),
+        patch("app.capabilities.support.service.fetch_for_intent") as fetch_for_intent,
+    ):
+        response = ask(
+            SupportAskRequest(
+                question="Show me pending or upcoming bookings",
+                audience=Audience.CUSTOMER,
+            ),
+            user_jwt="jwt-x",
+        )
+
+    assert response.answer == (
+        "Which bookings would you like to see: pending, upcoming, ongoing, "
+        "completed, or cancelled?"
+    )
     fetch_for_intent.assert_not_called()
 
 

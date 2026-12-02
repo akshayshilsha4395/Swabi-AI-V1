@@ -75,6 +75,8 @@ def test_pending_packages_resolve_to_pending_customer_bookings():
         ("Show my upcoming bookings", "upcoming"),
         ("Show my upcomming bookings", "upcoming"),
         ("Show my pending bookings", "pending"),
+        ("Provide me my pending bookings", "pending"),
+        ("Show my ongoing bookings", "ongoing"),
     ],
 )
 def test_booking_status_variants_are_normalized(question, expected_status):
