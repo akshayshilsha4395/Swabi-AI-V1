@@ -123,6 +123,11 @@ These are ranking signals, not probabilities or calibrated confidence.
    turns for follow-ups. The application—not the LLM—enforces authorization
    and selects the Swabi API. Stable knowledge questions use RAG; current
    bookings, wallet balances, and bids use authorized live APIs.
+   For booking follow-ups, history resolves an omitted booking topic while an
+   explicit status in the current question overrides the previous status.
+   For example, after "Show me my pending bookings", "Now show me upcoming"
+   fetches fresh data with `status=upcoming`; previous live results are never
+   reused as current data.
 2. **Enforce requested list limits.** Apply a user-requested count to the
    supported catalogue API page size and to allowlisted list data before it
    reaches generation. If the answer model returns the wrong number of list

@@ -142,12 +142,12 @@ def _extract_package_id(q: str) -> tuple[str | None, str | None]:
     return (None, match.group(0).upper()) if match else (None, None)
 
 
-# Booking statuses understood from customer queries; the service only fetches
-# upcoming, completed, or cancelled bookings and clarifies for other statuses.
+# Booking statuses understood from customer queries.
 _BOOKING_STATUS_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bcancel(?:l?ed)?\b", re.I), "cancelled"),
     (re.compile(r"\bcomplete(?:d)?\b", re.I), "completed"),
     (re.compile(r"\bpending\b", re.I), "pending"),
+    (re.compile(r"\bongoing\b", re.I), "ongoing"),
     (re.compile(r"\bupcomm?ing\b", re.I), "upcoming"),
 ]
 
@@ -166,6 +166,16 @@ def _extract_status(q: str, table: list[tuple[re.Pattern[str], str]]) -> str | N
         if pattern.search(q):
             return value
     return None
+
+
+def extract_booking_status(question: str) -> str | None:
+    """Return one unambiguous status, including on a context-only follow-up."""
+    statuses = {
+        status
+        for pattern, status in _BOOKING_STATUS_MAP
+        if pattern.search(question)
+    }
+    return next(iter(statuses)) if len(statuses) == 1 else None
 
 
 # ---------------------------------------------------------------------------
@@ -240,18 +250,18 @@ _MY_BOOKINGS = [
     re.compile(r"\bstatus\s+of\s+my\s+booking\b", re.I),
     re.compile(r"\bshow\s+(me\s+)?my\s+(bookings?|trips?)\b", re.I),
     re.compile(
-        r"\bmy\s+(upcomm?ing|pending|cancel(?:l?ed)?|complete(?:d)?|past)"
+        r"\bmy\s+(upcomm?ing|pending|ongoing|cancel(?:l?ed)?|complete(?:d)?|past)"
         r"\s+(bookings?|trips?)\b",
         re.I,
     ),
     re.compile(
         r"\bmy\s+(bookings?|trips?)\s+(?:that are\s+|with\s+status\s+)?"
-        r"(upcomm?ing|pending|cancel(?:l?ed)?|complete(?:d)?)\b",
+        r"(upcomm?ing|pending|ongoing|cancel(?:l?ed)?|complete(?:d)?)\b",
         re.I,
     ),
     re.compile(
         r"\bshow\s+(me\s+)?my\s+"
-        r"(upcomm?ing|pending|cancel(?:l?ed)?|complete(?:d)?|past)\s+"
+        r"(upcomm?ing|pending|ongoing|cancel(?:l?ed)?|complete(?:d)?|past)\s+"
         r"packages?\b",
         re.I,
     ),
