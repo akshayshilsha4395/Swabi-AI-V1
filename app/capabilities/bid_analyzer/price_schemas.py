@@ -51,8 +51,7 @@ class PriceBreakdown(BaseModel):
 class PriceComparison(BaseModel):
     currency: str
     travelers: int | None = None
-    budget: Decimal | None = None  # group total used for comparison
-    budget_scope_assumed: bool = True
+    budget: Decimal | None = None  # group total (confirmed: enquiry budget is for the whole group)
     breakdowns: list[PriceBreakdown] = Field(default_factory=list)
     lowest_total_bid_id: str | None = None
     highest_total_bid_id: str | None = None

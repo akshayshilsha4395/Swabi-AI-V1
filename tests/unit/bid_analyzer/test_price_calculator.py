@@ -97,10 +97,11 @@ def test_budget_delta_and_over_budget():
     assert (b.over_budget, b.budget_delta) == (True, D("8000.00"))
 
 
-def test_budget_can_be_declared_per_person():
-    out = _calc(_enquiry(), [_bid("A", "150000")], budget_scope=PriceScope.PER_PERSON)
-    assert out.budget == D("184000.00")
-    assert out.breakdowns[0].over_budget is False
+def test_budget_is_the_group_total_and_not_flagged_as_assumed():
+    out = _calc(_enquiry(), [_bid("A", "150000")])
+    assert out.budget == D("92000.00")
+    assert out.breakdowns[0].over_budget is True
+    assert not any("budget scope" in w for w in out.warnings)
 
 
 def test_implausible_amount_is_flagged_not_dropped():

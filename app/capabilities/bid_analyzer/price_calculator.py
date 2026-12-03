@@ -31,14 +31,10 @@ def reference_currency(enquiry: EnquirySnapshot, bids: list[BidSnapshot]) -> str
     return counts.most_common(1)[0][0] if counts else "INR"
 
 
-def group_budget(enquiry: EnquirySnapshot, scope: PriceScope) -> Decimal | None:
-    """Budget as a group total. The API does not say whether it is per person."""
+def group_budget(enquiry: EnquirySnapshot) -> Decimal | None:
+    """The enquiry budget is the group total (confirmed)."""
     base = enquiry.budget if enquiry.budget is not None else enquiry.budget_max
-    if base is None:
-        return None
-    if scope == PriceScope.PER_PERSON:
-        return _q(base * enquiry.travelers) if enquiry.travelers else None
-    return _q(base)
+    return _q(base) if base is not None else None
 
 
 def price_bid(
@@ -149,13 +145,12 @@ def calculate_prices(
     bids: list[BidSnapshot],
     offers: list[NormalizedOffer],
     reports: list[OfferMatchReport],
-    *,
-    budget_scope: PriceScope = PriceScope.TOTAL_GROUP,
+
 ) -> PriceComparison:
     offers_by_id = {o.bid_id: o for o in offers}
     reports_by_id = {r.bid_id: r for r in reports}
     currency = reference_currency(enquiry, bids)
-    budget = group_budget(enquiry, budget_scope)
+    budget = group_budget(enquiry)
 
     items = [
         price_bid(
@@ -179,8 +174,7 @@ def calculate_prices(
                 item.diff_from_lowest_pct = _q((item.total_price - lowest) / lowest * 100)
 
     warnings: list[str] = []
-    if budget is not None:
-        warnings.append("Enquiry budget scope is not stated by the API; treated as the group total.")
+    
     if len(ranked) < 2:
         warnings.append("Fewer than two bids have a comparable price.")
 
@@ -188,7 +182,6 @@ def calculate_prices(
         currency=currency,
         travelers=enquiry.travelers,
         budget=budget,
-        budget_scope_assumed=budget is not None,
         breakdowns=items,
         lowest_total_bid_id=ranked[0].bid_id if ranked else None,
         highest_total_bid_id=ranked[-1].bid_id if ranked else None,
