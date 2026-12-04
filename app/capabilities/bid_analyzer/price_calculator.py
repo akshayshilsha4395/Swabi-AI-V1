@@ -53,7 +53,9 @@ def price_bid(
     stated = conditions.price_scope if conditions else PriceScope.UNKNOWN
     if stated == PriceScope.UNKNOWN:
         scope, basis = PriceScope.TOTAL_GROUP, ScopeBasis.ASSUMED
-        warnings.append("Price scope not stated by the vendor; treated as the total for the whole group.")
+        warnings.append(
+            "Price scope not stated by the vendor; treated as the total for the whole group."
+        )
     else:
         scope, basis = stated, ScopeBasis.STATED
 
@@ -72,7 +74,9 @@ def price_bid(
             if travelers:
                 per_person = _q(amount / travelers)
             else:
-                warnings.append("Traveler count unknown; the per-person price cannot be calculated.")
+                warnings.append(
+                    "Traveler count unknown; the per-person price cannot be calculated."
+                )
 
     if bid.currency != currency:
         warnings.append(f"Quoted in {bid.currency}, not {currency}; not converted or compared.")
@@ -102,9 +106,7 @@ def price_bid(
     if report:
         missing = [m.requirement for m in report.matches if m.result == MatchResult.MISMATCH]
         unverified = [
-            m.requirement
-            for m in report.matches
-            if m.result == MatchResult.UNKNOWN or m.unverified
+            m.requirement for m in report.matches if m.result == MatchResult.UNKNOWN or m.unverified
         ]
 
     negotiation = None
@@ -145,7 +147,6 @@ def calculate_prices(
     bids: list[BidSnapshot],
     offers: list[NormalizedOffer],
     reports: list[OfferMatchReport],
-
 ) -> PriceComparison:
     offers_by_id = {o.bid_id: o for o in offers}
     reports_by_id = {r.bid_id: r for r in reports}
@@ -174,7 +175,7 @@ def calculate_prices(
                 item.diff_from_lowest_pct = _q((item.total_price - lowest) / lowest * 100)
 
     warnings: list[str] = []
-    
+
     if len(ranked) < 2:
         warnings.append("Fewer than two bids have a comparable price.")
 

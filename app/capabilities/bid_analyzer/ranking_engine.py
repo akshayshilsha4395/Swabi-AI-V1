@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from app.capabilities.bid_analyzer.matching_schemas import MatchResult, OfferMatchReport
 from app.capabilities.bid_analyzer.offer_schemas import ExtractionStatus, NormalizedOffer
-from app.capabilities.bid_analyzer.price_schemas import PriceBreakdown, PriceComparison, ScopeBasis
+from app.capabilities.bid_analyzer.price_schemas import PriceBreakdown, PriceComparison
 from app.capabilities.bid_analyzer.ranking_schemas import (
     RankedOffer,
     RankingPreferences,
@@ -71,7 +71,9 @@ def _parse_priorities(priority: list[str]) -> tuple[dict[str, float], float, lis
 #  components
 
 
-def _fit(report: OfferMatchReport | None, boost: dict[str, float]) -> tuple[float | None, float | None]:
+def _fit(
+    report: OfferMatchReport | None, boost: dict[str, float]
+) -> tuple[float | None, float | None]:
     """Return (fit score 0-100 or None, coverage 0-1 or None when not applicable)."""
     if report is None or not report.matches:
         return None, None
@@ -105,7 +107,6 @@ def _price_coverage(item: PriceBreakdown) -> float:
     if any("verify the quoted amount" in w for w in item.warnings):
         coverage *= 0.5
     return coverage
-
 
 
 def _vendor_score(bid: BidSnapshot) -> float | None:
@@ -147,7 +148,9 @@ def _narrative(
         elif match.result == MatchResult.MISMATCH:
             trade_offs.append(f"{label} does not meet your request: {match.reason}.")
         if match.result == MatchResult.UNKNOWN or match.unverified:
-            questions.append(_QUESTIONS.get(match.requirement, f"Please confirm {match.requirement}."))
+            questions.append(
+                _QUESTIONS.get(match.requirement, f"Please confirm {match.requirement}.")
+            )
 
     if item.comparable:
         if item.price_rank == 1 and comparable_count >= 2:
@@ -174,9 +177,10 @@ def _narrative(
     if item.negotiation is not None:
         questions.append("A counter-offer is open on this bid; please confirm the final price.")
 
-
     if offer is not None and offer.has_pdf_itinerary:
-        questions.append("A PDF itinerary was attached but not analyzed; please review it directly.")
+        questions.append(
+            "A PDF itinerary was attached but not analyzed; please review it directly."
+        )
 
     return strengths, trade_offs, list(dict.fromkeys(questions))
 
@@ -204,7 +208,9 @@ def rank_offers(
     offers_by_id = {o.bid_id: o for o in offers}
     reports_by_id = {r.bid_id: r for r in reports}
     prices_by_id = {p.bid_id: p for p in comparison.breakdowns}
-    comparable_totals = [p.total_price for p in comparison.breakdowns if p.comparable and p.total_price]
+    comparable_totals = [
+        p.total_price for p in comparison.breakdowns if p.comparable and p.total_price
+    ]
     lowest = min(comparable_totals) if comparable_totals else None
 
     drafts: list[RankedOffer] = []
@@ -232,9 +238,7 @@ def rank_offers(
         known = [c for c in applicable if values[c] is not None]
         weight_known = sum(weights[c] for c in known)
         score = sum(weights[c] * values[c] for c in known) / weight_known if known else None
-        rank_value = (
-            score * confidence + NEUTRAL * (1 - confidence) if score is not None else None
-        )
+        rank_value = score * confidence + NEUTRAL * (1 - confidence) if score is not None else None
 
         reasons: list[str] = []
         if prefs.budget_strict and item.over_budget:
@@ -284,7 +288,9 @@ def rank_offers(
     if not eligible:
         warnings.append("No eligible bid can be recommended.")
     elif eligible[0].confidence < MIN_CONFIDENCE_TO_RECOMMEND or eligible[0].rank_value is None:
-        warnings.append("Not enough verified information to recommend a bid; review the open questions.")
+        warnings.append(
+            "Not enough verified information to recommend a bid; review the open questions."
+        )
     else:
         recommended = eligible[0].bid_id
         if len(eligible) > 1 and eligible[1].rank_value is not None:

@@ -19,12 +19,16 @@ from app.capabilities.bid_analyzer.schemas import EnquiryRequirementsSnapshot, E
 
 def _acc(stars=None, ptype=None, status="included", detail=None):
     return ExtractedOffer(
-        accommodation=AccommodationItem(status=status, star_rating=stars, property_type=ptype, detail=detail, evidence="x")
+        accommodation=AccommodationItem(
+            status=status, star_rating=stars, property_type=ptype, detail=detail, evidence="x"
+        )
     )
 
 
 def _transport(vehicle=None, private=None, status="included"):
-    return ExtractedOffer(transport=TransportItem(status=status, vehicle=vehicle, is_private=private, evidence="x"))
+    return ExtractedOffer(
+        transport=TransportItem(status=status, vehicle=vehicle, is_private=private, evidence="x")
+    )
 
 
 # ------------------------------------------------------------ accommodation
@@ -112,12 +116,18 @@ def test_no_meals_requested_is_skipped():
 
 
 def test_known_activity_matches_by_keyword():
-    offer = ExtractedOffer(activities=[ActivityItem(name="Scuba session", status="included", evidence="Scuba session")])
+    offer = ExtractedOffer(
+        activities=[ActivityItem(name="Scuba session", status="included", evidence="Scuba session")]
+    )
     assert rm.match_activities(["Scuba Diving"], offer).result == M.MATCH
 
 
 def test_excluded_activity_is_a_miss():
-    offer = ExtractedOffer(activities=[ActivityItem(name="White water rafting", status="excluded", evidence="rafting excluded")])
+    offer = ExtractedOffer(
+        activities=[
+            ActivityItem(name="White water rafting", status="excluded", evidence="rafting excluded")
+        ]
+    )
     assert rm.match_activities(["River Rafting"], offer).result == M.MISMATCH
 
 
@@ -131,7 +141,9 @@ def test_custom_activity_matches_other_inclusions():
 
 
 def test_activity_partial_when_some_found():
-    offer = ExtractedOffer(activities=[ActivityItem(name="Trekking", status="included", evidence="Trekking")])
+    offer = ExtractedOffer(
+        activities=[ActivityItem(name="Trekking", status="included", evidence="Trekking")]
+    )
     match = rm.match_activities(["Trekking", "Paragliding"], offer)
     assert match.result == M.PARTIAL and match.unverified is True
 
@@ -141,8 +153,12 @@ def test_activity_partial_when_some_found():
 
 def test_guide_language_match_and_mismatch():
     parsed = parse_special_requests("Guide: English Speaking Guide.")
-    ok = ExtractedOffer(guide=ServiceItem(status="included", detail="English-speaking guide", evidence="x"))
-    other = ExtractedOffer(guide=ServiceItem(status="included", detail="Local language guide", evidence="x"))
+    ok = ExtractedOffer(
+        guide=ServiceItem(status="included", detail="English-speaking guide", evidence="x")
+    )
+    other = ExtractedOffer(
+        guide=ServiceItem(status="included", detail="Local language guide", evidence="x")
+    )
     vague = ExtractedOffer(guide=ServiceItem(status="included", detail="Tour guide", evidence="x"))
     assert rm.match_guide(parsed, ok).result == M.MATCH
     assert rm.match_guide(parsed, other).result == M.PARTIAL
@@ -170,10 +186,14 @@ def test_match_offer_against_the_real_enquiry_shape():
         ),
     )
     offer = _acc(4, "hotel")
-    offer.transport = TransportItem(status="included", vehicle="AC sedan", is_private=True, evidence="x")
+    offer.transport = TransportItem(
+        status="included", vehicle="AC sedan", is_private=True, evidence="x"
+    )
     offer.meals.breakfast = ServiceItem(status="included", evidence="x")
     offer.guide = ServiceItem(status="included", detail="English-speaking guide", evidence="x")
-    normalized = NormalizedOffer(bid_id="b1", vendor_name="Coastal Trails", status=ExtractionStatus.OK, offer=offer)
+    normalized = NormalizedOffer(
+        bid_id="b1", vendor_name="Coastal Trails", status=ExtractionStatus.OK, offer=offer
+    )
 
     report = rm.match_offer(enquiry, normalized)
     by_req = {m.requirement: m.result for m in report.matches}
@@ -188,7 +208,9 @@ def test_match_offer_against_the_real_enquiry_shape():
 
 
 def test_failed_extraction_yields_unknowns_and_a_note():
-    enquiry = EnquirySnapshot(id="e1", requirements=EnquiryRequirementsSnapshot(transport="Private Cab"))
+    enquiry = EnquirySnapshot(
+        id="e1", requirements=EnquiryRequirementsSnapshot(transport="Private Cab")
+    )
     normalized = NormalizedOffer(bid_id="b1", status=ExtractionStatus.FAILED)
     report = rm.match_offer(enquiry, normalized)
     assert report.matches[0].result == M.UNKNOWN

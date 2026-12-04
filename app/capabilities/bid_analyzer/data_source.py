@@ -8,9 +8,9 @@ bid data is fetched.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from datetime import datetime, UTC
 
 from app.capabilities.bid_analyzer.schemas import (
     AnalysisInput,
@@ -38,6 +38,7 @@ _BID_MAX_PAGES = 4  # hard cap: 200 bids
 
 INELIGIBLE_BID_STATUSES = frozenset({"withdrawn", "rejected", "expired"})
 _KNOWN_BID_STATUSES = INELIGIBLE_BID_STATUSES | {"active", "accepted"}
+
 
 class EnquiryAccessError(SwabiAIError):
     """Enquiry does not exist or does not belong to the caller."""
@@ -184,8 +185,7 @@ def normalize_bid(raw: dict[str, Any]) -> BidSnapshot | None:
         original_amount=_dec(raw.get("originalAmount")),
         negotiation_amount=_dec(raw.get("negotiationAmount")),
         negotiation_history=history,
-        has_negotiation=bool(history)
-        or (negotiation_status or "none").casefold() != "none",
+        has_negotiation=bool(history) or (negotiation_status or "none").casefold() != "none",
         currency=(currency or "INR").upper(),
         currency_assumed=currency is None,  # CreateBidDto documents INR
         inclusions=_str_list(raw.get("inclusions")),

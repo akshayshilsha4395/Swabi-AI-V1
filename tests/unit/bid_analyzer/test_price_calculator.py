@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from decimal import Decimal as D
 
-from app.capabilities.bid_analyzer.matching_schemas import MatchResult, OfferMatchReport, RequirementMatch
+from app.capabilities.bid_analyzer.matching_schemas import (
+    MatchResult,
+    OfferMatchReport,
+    RequirementMatch,
+)
 from app.capabilities.bid_analyzer.offer_schemas import (
-    Availability,
     ExtractedOffer,
     ExtractionStatus,
     NormalizedOffer,
@@ -28,7 +31,9 @@ def _enquiry(**kw):
 
 
 def _bid(bid_id="b1", amount="75000", **kw):
-    base = dict(id=bid_id, amount=D(amount), currency="INR", vendor=VendorSnapshot(company_name=bid_id))
+    base = dict(
+        id=bid_id, amount=D(amount), currency="INR", vendor=VendorSnapshot(company_name=bid_id)
+    )
     base.update(kw)
     return BidSnapshot(**base)
 
@@ -46,8 +51,11 @@ def _calc(enquiry, bids, offers=(), reports=(), **kw):
 
 
 def test_plan_example_total_scope():
-    out = _calc(_enquiry(), [_bid("A", "75000"), _bid("B", "85000")],
-                [_offer("A", PriceScope.TOTAL_GROUP), _offer("B", PriceScope.TOTAL_GROUP)])
+    out = _calc(
+        _enquiry(),
+        [_bid("A", "75000"), _bid("B", "85000")],
+        [_offer("A", PriceScope.TOTAL_GROUP), _offer("B", PriceScope.TOTAL_GROUP)],
+    )
     a, b = out.breakdowns
     assert (a.total_price, a.price_per_person) == (D("75000.00"), D("37500.00"))
     assert (b.total_price, b.price_per_person) == (D("85000.00"), D("42500.00"))
@@ -76,7 +84,9 @@ def test_rounding_is_half_up_to_cents():
 
 
 def test_missing_travelers_blocks_unknowable_figures():
-    out = _calc(_enquiry(travelers=None), [_bid("A", "50000")], [_offer("A", PriceScope.PER_PERSON)])
+    out = _calc(
+        _enquiry(travelers=None), [_bid("A", "50000")], [_offer("A", PriceScope.PER_PERSON)]
+    )
     item = out.breakdowns[0]
     assert item.total_price is None and item.comparable is False
     assert item.price_per_person == D("50000.00")
@@ -122,9 +132,15 @@ def test_missing_and_unverified_services_come_from_matching():
         bid_id="A",
         extraction_status=ExtractionStatus.OK,
         matches=[
-            RequirementMatch(requirement="transport", customer_asked="x", result=MatchResult.MISMATCH, reason="r"),
-            RequirementMatch(requirement="activities", customer_asked="x", result=MatchResult.UNKNOWN, reason="r"),
-            RequirementMatch(requirement="meals", customer_asked="x", result=MatchResult.MATCH, reason="r"),
+            RequirementMatch(
+                requirement="transport", customer_asked="x", result=MatchResult.MISMATCH, reason="r"
+            ),
+            RequirementMatch(
+                requirement="activities", customer_asked="x", result=MatchResult.UNKNOWN, reason="r"
+            ),
+            RequirementMatch(
+                requirement="meals", customer_asked="x", result=MatchResult.MATCH, reason="r"
+            ),
         ],
     )
     item = _calc(_enquiry(), [_bid("A")], reports=[report]).breakdowns[0]
@@ -134,7 +150,8 @@ def test_missing_and_unverified_services_come_from_matching():
 
 def test_counter_offer_is_recorded_but_never_used_as_the_price():
     bid = _bid(
-        "A", "75000",
+        "A",
+        "75000",
         has_negotiation=True,
         negotiation_status="customer_countered",
         negotiation_history=[

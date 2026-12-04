@@ -123,9 +123,17 @@ def match_accommodation(asked: str | None, offer: ExtractedOffer) -> Requirement
     offers = ", ".join(p for p in (stars, item.property_type, item.detail) if p)
 
     if item.status == Availability.EXCLUDED:
-        return _make("accommodation", asked, offers, (M.MISMATCH, False, "accommodation is excluded"), [item.evidence])
+        return _make(
+            "accommodation",
+            asked,
+            offers,
+            (M.MISMATCH, False, "accommodation is excluded"),
+            [item.evidence],
+        )
     if item.status == Availability.UNKNOWN:
-        return _make("accommodation", asked, None, (M.UNKNOWN, True, "accommodation not stated"), [])
+        return _make(
+            "accommodation", asked, None, (M.UNKNOWN, True, "accommodation not stated"), []
+        )
 
     vendor_text = _text(item, item.property_type)
     req_stars = {int(s) for s in _STAR_RE.findall(asked)}
@@ -139,9 +147,24 @@ def match_accommodation(asked: str | None, offer: ExtractedOffer) -> Requirement
         elif vendor_types & req_types:
             parts.append((M.MATCH, "property type matches"))
         elif vendor_types <= _CLOSE_TYPES and req_types <= _CLOSE_TYPES:
-            parts.append((M.PARTIAL, f"asked {'/'.join(sorted(req_types))}, offered {'/'.join(sorted(vendor_types))}"))
+            requested_types = "/".join(sorted(req_types))
+            offered_types = "/".join(sorted(vendor_types))
+            type_description = (
+                f"asked {requested_types}, offered {offered_types}"
+            )
+            parts.append(
+                (
+                    M.PARTIAL,
+                    type_description,
+                )
+            )
         else:
-            parts.append((M.MISMATCH, f"asked {'/'.join(sorted(req_types))}, offered {'/'.join(sorted(vendor_types))}"))
+            parts.append(
+                (
+                    M.MISMATCH,
+                    type_description,
+                )
+            )
 
     if req_stars:
         lowest = min(req_stars)
@@ -198,7 +221,13 @@ def match_transport(asked: str | None, offer: ExtractedOffer) -> RequirementMatc
     offers = ", ".join(p for p in (item.vehicle, item.detail) if p)
 
     if item.status == Availability.EXCLUDED:
-        return _make("transport", asked, offers, (M.MISMATCH, False, "transport is excluded"), [item.evidence])
+        return _make(
+            "transport",
+            asked,
+            offers,
+            (M.MISMATCH, False, "transport is excluded"),
+            [item.evidence],
+        )
     if item.status == Availability.UNKNOWN:
         return _make("transport", asked, None, (M.UNKNOWN, True, "transport not stated"), [])
 
@@ -223,12 +252,31 @@ def match_transport(asked: str | None, offer: ExtractedOffer) -> RequirementMatc
             parts.append((M.UNKNOWN, "vehicle type not stated"))
         else:
             diff = _CAPACITY[ven_class] - _CAPACITY[req_class]
+            offered_class = ven_class.replace("_", " ")
+            requested_class = req_class.replace("_", " ")
             if diff >= 0:
-                parts.append((M.MATCH, f"{ven_class.replace('_', ' ')} meets requested {req_class.replace('_', ' ')}"))
+                parts.append(
+                    (
+                        M.MATCH,
+                        f"{offered_class} meets requested {requested_class}",
+                    )
+                )
             elif diff == -1:
-                parts.append((M.PARTIAL, f"smaller vehicle: offered {ven_class.replace('_', ' ')}, requested {req_class.replace('_', ' ')}"))
+                parts.append(
+                    (
+                        M.PARTIAL,
+                        f"smaller vehicle: offered {offered_class}, "
+                        f"requested {requested_class}",
+                    )
+                )
             else:
-                parts.append((M.MISMATCH, f"much smaller vehicle: offered {ven_class.replace('_', ' ')}, requested {req_class.replace('_', ' ')}"))
+                parts.append(
+                    (
+                        M.MISMATCH,
+                        f"much smaller vehicle: offered {offered_class}, "
+                        f"requested {requested_class}",
+                    )
+                )
 
     if "airport" in asked.casefold() and "airport" not in vendor_text.casefold():
         parts.append((M.UNKNOWN, "airport transfer not mentioned"))
@@ -270,14 +318,33 @@ def match_meals(asked: list[str], offer: ExtractedOffer) -> RequirementMatch | N
     for meal in wanted:
         item: ServiceItem = getattr(offer.meals, meal)
         evidence.append(item.evidence)
-        {Availability.INCLUDED: ok, Availability.EXCLUDED: missing}.get(item.status, unverified).append(meal)
+        {Availability.INCLUDED: ok, Availability.EXCLUDED: missing}.get(
+            item.status, unverified
+        ).append(meal)
     offers = ", ".join(m for m in _MEALS if getattr(offer.meals, m).status == Availability.INCLUDED)
-    return _make("meals", ", ".join(wanted), offers, _combine_counts(ok, missing, unverified), evidence)
+    return _make(
+        "meals", ", ".join(wanted), offers, _combine_counts(ok, missing, unverified), evidence
+    )
 
 
 # ------------------------------------------------------------- activities
 
-_STOP = {"ride", "stay", "tour", "the", "a", "an", "and", "of", "in", "pass", "visit", "trip", "session", "experience"}
+_STOP = {
+    "ride",
+    "stay",
+    "tour",
+    "the",
+    "a",
+    "an",
+    "and",
+    "of",
+    "in",
+    "pass",
+    "visit",
+    "trip",
+    "session",
+    "experience",
+}
 # Stemmed keys for the known activity picker; any key found in the vendor text matches.
 _ACTIVITY_KEYS = {
     "shikara ride": ("shikara",),
@@ -341,7 +408,9 @@ def match_activities(asked: list[str], offer: ExtractedOffer) -> RequirementMatc
         else:
             unverified.append(activity)
     offers = ", ".join(a.name for a in offer.activities if a.status == Availability.INCLUDED)
-    return _make("activities", ", ".join(asked), offers, _combine_counts(ok, missing, unverified), evidence)
+    return _make(
+        "activities", ", ".join(asked), offers, _combine_counts(ok, missing, unverified), evidence
+    )
 
 
 # ------------------------------------------------------------------ guide
@@ -367,7 +436,9 @@ def match_guide(parsed: ParsedSpecialRequests, offer: ExtractedOffer) -> Require
     offers = item.detail or None
 
     if item.status == Availability.EXCLUDED:
-        return _make("guide", asked, offers, (M.MISMATCH, False, "guide is excluded"), [item.evidence])
+        return _make(
+            "guide", asked, offers, (M.MISMATCH, False, "guide is excluded"), [item.evidence]
+        )
     if item.status == Availability.UNKNOWN:
         return _make("guide", asked, None, (M.UNKNOWN, True, "guide not stated"), [])
 
@@ -376,7 +447,11 @@ def match_guide(parsed: ParsedSpecialRequests, offer: ExtractedOffer) -> Require
     if not wanted or wanted & have:
         outcome = (M.MATCH, False, "guide included")
     elif have:
-        outcome = (M.PARTIAL, False, f"guide offered is {'/'.join(sorted(have))}; requested {asked}")
+        outcome = (
+            M.PARTIAL,
+            False,
+            f"guide offered is {'/'.join(sorted(have))}; requested {asked}",
+        )
     else:
         outcome = (M.PARTIAL, True, "guide included; language/type not stated")
     return _make("guide", asked, offers, outcome, [item.evidence])

@@ -11,6 +11,7 @@ from app.observability import counters
 logger = logging.getLogger("guardrail.request")
 
 SUPPORT_PATH = "/api/v1/support/ask"
+BID_ANALYZER_PATH = "/api/v1/bids/analyze"
 
 
 class ObservabilityMiddleware:
@@ -35,6 +36,7 @@ class ObservabilityMiddleware:
         method = scope.get("method", "")
 
         is_support_request = path == SUPPORT_PATH
+        is_bid_analysis_request = path == BID_ANALYZER_PATH
 
         start = time.perf_counter()
         status_code = None
@@ -48,16 +50,24 @@ class ObservabilityMiddleware:
             await send(message)
 
             if (
-                is_support_request
+                (is_support_request or is_bid_analysis_request)
                 and message["type"] == "http.response.body"
                 and not message.get("more_body", False)
             ):
                 elapsed_ms = (time.perf_counter() - start) * 1000
 
                 logger.info(
-                    "support_request_completed",
+                    (
+                        "bid_analysis_request_completed"
+                        if is_bid_analysis_request
+                        else "support_request_completed"
+                    ),
                     extra={
-                        "event": "support_request_timing",
+                        "event": (
+                            "bid_analysis_request_timing"
+                            if is_bid_analysis_request
+                            else "support_request_timing"
+                        ),
                         "request_id": request_id,
                         "method": method,
                         "path": path,

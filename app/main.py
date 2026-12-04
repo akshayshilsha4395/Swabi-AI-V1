@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.api.routes.bid_analyzer import router as bid_analyzer_router
 from app.api.routes.chat_safety import router as chat_safety_router
 from app.api.routes.enquiry import router as enquiry_router
 from app.api.routes.health import router as health_router
@@ -34,7 +35,7 @@ from app.core.logging import request_id_var, setup_logging
 from app.core.redis import redis_manager
 from app.llm.groq import close_sync_client
 from app.observability.middleware import ObservabilityMiddleware
-from app.swabi.read_transport import close_read_client 
+from app.swabi.read_transport import close_read_client
 
 setup_logging()
 
@@ -146,6 +147,7 @@ app = FastAPI(
 USER_JWT_ROUTE_PREFIXES: tuple[str, ...] = (
     "/enquiry",
     "/assistant",
+    "/api/v1/bids",
     # future user-facing routes are added here as they land
 )
 
@@ -200,6 +202,7 @@ async def request_id_middleware(request: Request, call_next):
 
 app.include_router(health_router)
 app.include_router(metrics_router)
+app.include_router(bid_analyzer_router)
 app.include_router(chat_safety_router)
 app.include_router(enquiry_router)
 app.include_router(support_router)

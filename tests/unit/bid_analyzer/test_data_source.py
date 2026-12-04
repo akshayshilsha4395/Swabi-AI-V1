@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from decimal import Decimal
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import pytest
 
@@ -25,16 +25,30 @@ REAL_BID = {
     "negotiationStatus": "customer_countered",
     "negotiationAmount": "90000.00",
     "negotiationHistory": [
-        {"amount": 80000, "status": "pending", "createdAt": "2026-10-09T05:33:36.472Z",
-         "proposedBy": "customer", "proposedById": "secret-customer-id"},
-        {"amount": 90000, "status": "pending", "createdAt": "2026-10-09T05:34:20.815Z",
-         "proposedBy": "customer", "proposedById": "secret-customer-id"},
+        {
+            "amount": 80000,
+            "status": "pending",
+            "createdAt": "2026-10-09T05:33:36.472Z",
+            "proposedBy": "customer",
+            "proposedById": "secret-customer-id",
+        },
+        {
+            "amount": 90000,
+            "status": "pending",
+            "createdAt": "2026-10-09T05:34:20.815Z",
+            "proposedBy": "customer",
+            "proposedById": "secret-customer-id",
+        },
     ],
     "proposalItinerary": "Day 1: test",
     "validUntil": "2026-10-10T00:00:00.000Z",
     "pdfItineraryUrl": None,
-    "agent": {"id": "209d4826-0f79-4f85-9159-ce6f8051119a",
-              "companyName": "Akshay Tours", "rating": "0.00", "averageResponseTime": 0},
+    "agent": {
+        "id": "209d4826-0f79-4f85-9159-ce6f8051119a",
+        "companyName": "Akshay Tours",
+        "rating": "0.00",
+        "averageResponseTime": 0,
+    },
 }
 
 REAL_ENQUIRY = {
@@ -92,9 +106,16 @@ def test_invalid_id_is_rejected_without_network(monkeypatch):
 
 def test_happy_path_filters_and_flags(monkeypatch):
     bids = [
-        {"id": "b1", "status": "active", "amount": "75000", "currency": "INR",
-         "inclusions": ["Hotel", "hotel"], "exclusions": ["Airfare"],
-         "agent": {"companyName": "A Tours"}, "pdfItineraryUrl": "https://x/y.pdf"},
+        {
+            "id": "b1",
+            "status": "active",
+            "amount": "75000",
+            "currency": "INR",
+            "inclusions": ["Hotel", "hotel"],
+            "exclusions": ["Airfare"],
+            "agent": {"companyName": "A Tours"},
+            "pdfItineraryUrl": "https://x/y.pdf",
+        },
         {"id": "b2", "status": "withdrawn", "amount": "1"},
         {"id": "b3", "status": "pending", "amount": None},
         {"id": "b4", "status": "pending", "amount": 85000},
@@ -127,9 +148,15 @@ def test_pagination_collects_all_pages(monkeypatch):
     def bids_page(params):
         start = params["offset"]
         n = min(50, 60 - start)
-        return {"data": {"bids": [
-            {"id": f"b{start + i}", "status": "active", "amount": 1000 + i} for i in range(n)
-        ], "total": 60}}
+        return {
+            "data": {
+                "bids": [
+                    {"id": f"b{start + i}", "status": "active", "amount": 1000 + i}
+                    for i in range(n)
+                ],
+                "total": 60,
+            }
+        }
 
     monkeypatch.setattr(
         ds,
@@ -148,6 +175,7 @@ def test_pagination_collects_all_pages(monkeypatch):
 def test_unknown_amount_is_never_defaulted_to_zero():
     bid = normalize_bid({"id": "x", "amount": "abc"})
     assert bid is not None and bid.amount is None
+
 
 def _routes(bid):
     return {
@@ -196,7 +224,7 @@ def test_sensitive_enquiry_fields_are_never_retained():
     for leaked in ("passwordHash", "$2b$LEAK", "emailOtp", "verificationToken", "LEAK"):
         assert leaked not in dumped
     assert ds.normalize_enquiry(REAL_ENQUIRY).budget == Decimal("92000.00")
-    
+
 
 @pytest.mark.parametrize("status", ["withdrawn", "rejected", "expired"])
 def test_only_withdrawn_rejected_expired_are_excluded(monkeypatch, status):

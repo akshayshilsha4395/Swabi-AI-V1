@@ -97,7 +97,9 @@ def test_unknown_activities_are_dropped_and_supported_kept():
 
 def test_no_text_skips_the_llm():
     gw = _gateway(ExtractedOffer())
-    out = oe.extract_offer(_bid(inclusions=[], exclusions=[], terms=[], itinerary_text=None), gateway=gw)
+    out = oe.extract_offer(
+        _bid(inclusions=[], exclusions=[], terms=[], itinerary_text=None), gateway=gw
+    )
     assert out.status == ExtractionStatus.NO_CONTENT
     gw.generate_structured_sync.assert_not_called()
     assert out.offer.unclear_points
@@ -145,7 +147,10 @@ def test_worst_case_request_fits_active_groq_budget():
     sections, _ = oe.build_sections(bid)
     prompt = _build_structured_prompt(oe.render_prompt(sections), ExtractedOffer)
     payload = GroqProvider()._build_payload(
-        prompt, OFFER_SYSTEM_PROMPT, temperature=0.0, json_mode=True,
+        prompt,
+        OFFER_SYSTEM_PROMPT,
+        temperature=0.0,
+        json_mode=True,
         extra={"max_tokens": oe.EXTRACTION_MAX_TOKENS},
     )
     assert _estimate_request_tokens(payload) <= 6000

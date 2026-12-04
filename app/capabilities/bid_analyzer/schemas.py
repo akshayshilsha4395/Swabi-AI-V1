@@ -39,9 +39,7 @@ class EnquirySnapshot(BaseModel):
     budget_currency_assumed: bool = True  # swagger doesn't state it reliably
     budget_min: Decimal | None = None
     budget_max: Decimal | None = None
-    requirements: EnquiryRequirementsSnapshot = Field(
-        default_factory=EnquiryRequirementsSnapshot
-    )
+    requirements: EnquiryRequirementsSnapshot = Field(default_factory=EnquiryRequirementsSnapshot)
     tags: list[str] = Field(default_factory=list)
     additional_notes: str | None = None
     description: str | None = None

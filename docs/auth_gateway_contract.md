@@ -37,6 +37,10 @@ must be short lived. Required capability scopes are:
 - `ai:chat-safety` for `POST /api/v1/validate-message`
 - `ai:enquiry:understand` for `POST /api/v1/enquiry/understand`
 - `ai:support:ask` for `POST /api/v1/support/ask`
+- `ai:bids:analyze` for `POST /api/v1/bids/analyze`
+
+The NestJS gateway must issue the `ai:bids:analyze` scope to users authorized
+to compare bids, and include it in the signed principal's `scopes` list.
 
 ## Security requirements
 

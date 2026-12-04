@@ -33,7 +33,9 @@ def parse_special_requests(special_requests: str | None) -> ParsedSpecialRequest
     raw = match.group(1).strip()
     canonical = next((g for g in _CANONICAL_GUIDES if g.casefold() == raw.casefold()), None)
     guide = canonical or raw
-    remaining = (special_requests[: match.start()] + " " + special_requests[match.end():]).strip(" .;\n")
+    remaining = (special_requests[: match.start()] + " " + special_requests[match.end() :]).strip(
+        " .;\n"
+    )
     return ParsedSpecialRequests(
         guide_preference=guide,
         guide_required=guide.casefold() != "optional",

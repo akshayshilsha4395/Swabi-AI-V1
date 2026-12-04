@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from time import perf_counter
 
 from app.capabilities.bid_analyzer.offer_schemas import (
     Availability,
@@ -135,12 +136,16 @@ def ground_offer(offer: ExtractedOffer, sections: dict[str, str]) -> list[str]:
     ]
 
     stars = offer.accommodation.star_rating
-    if stars is not None and not re.search(rf"\b{stars}\s*[-\s]?\s*(?:stars?|\*|★)", full_text, re.I):
+    if stars is not None and not re.search(
+        rf"\b{stars}\s*[-\s]?\s*(?:stars?|\*|★)", full_text, re.I
+    ):
         notes.append("accommodation: star rating not stated in the bid text; removed.")
         offer.accommodation.star_rating = None
 
     pct = offer.conditions.advance_payment_percent
-    if pct is not None and not re.search(rf"\b{int(pct)}(?:\.0+)?\s*%", sections.get("terms", "") + full_text):
+    if pct is not None and not re.search(
+        rf"\b{int(pct)}(?:\.0+)?\s*%", sections.get("terms", "") + full_text
+    ):
         notes.append("conditions: advance payment percentage not stated in the bid text; removed.")
         offer.conditions.advance_payment_percent = None
     return notes
@@ -164,7 +169,11 @@ def extract_offer(bid: BidSnapshot, *, gateway: LLMGateway | None = None) -> Nor
     notes.extend(trunc_notes)
 
     if not any(text.strip() for text in sections.values()):
-        offer = ExtractedOffer(unclear_points=["The vendor provided no inclusions, exclusions, terms or itinerary text."])
+        offer = ExtractedOffer(
+            unclear_points=[
+                "The vendor provided no inclusions, exclusions, terms or itinerary text."
+            ]
+        )
         return NormalizedOffer(status=ExtractionStatus.NO_CONTENT, offer=offer, notes=notes, **base)
 
     try:
@@ -176,7 +185,9 @@ def extract_offer(bid: BidSnapshot, *, gateway: LLMGateway | None = None) -> Nor
             max_tokens=EXTRACTION_MAX_TOKENS,
         )
     except (AIProviderError, AITimeoutError, AIValidationError) as exc:
-        log.warning("offer_extraction_failed", extra={"bid_id": bid.id, "error_type": type(exc).__name__})
+        log.warning(
+            "offer_extraction_failed", extra={"bid_id": bid.id, "error_type": type(exc).__name__}
+        )
         notes.append("Automatic extraction failed for this bid; all details are unknown.")
         return NormalizedOffer(status=ExtractionStatus.FAILED, notes=notes, **base)
 
@@ -193,4 +204,18 @@ def extract_offers(
         warnings.append(
             f"Only the first {MAX_OFFERS_PER_ANALYSIS} of {len(bids)} bids were analyzed."
         )
-    return [extract_offer(b, gateway=gateway) for b in bids[:MAX_OFFERS_PER_ANALYSIS]], warnings
+    offers: list[NormalizedOffer] = []
+    for bid in bids[:MAX_OFFERS_PER_ANALYSIS]:
+        started = perf_counter()
+        try:
+            offers.append(extract_offer(bid, gateway=gateway))
+        finally:
+            log.info(
+                "bid_offer_extraction_completed",
+                extra={
+                    "event": "bid_offer_extraction_timing",
+                    "bid_id": bid.id,
+                    "latency_ms": round((perf_counter() - started) * 1000, 2),
+                },
+            )
+    return offers, warnings

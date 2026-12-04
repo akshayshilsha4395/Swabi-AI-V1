@@ -19,7 +19,9 @@ def _enquiry():
 
 def _bid(bid_id, amount, rating=None):
     return BidSnapshot(
-        id=bid_id, amount=D(str(amount)), currency="INR",
+        id=bid_id,
+        amount=D(str(amount)),
+        currency="INR",
         vendor=VendorSnapshot(company_name=bid_id, rating=rating),
     )
 
@@ -29,7 +31,9 @@ def _report(bid_id, **results):
         bid_id=bid_id,
         extraction_status=ExtractionStatus.OK,
         matches=[
-            RequirementMatch(requirement=req, customer_asked="x", result=res, reason=f"{req} reason")
+            RequirementMatch(
+                requirement=req, customer_asked="x", result=res, reason=f"{req} reason"
+            )
             for req, res in results.items()
         ],
     )
@@ -137,7 +141,6 @@ def test_narrative_lists_strengths_trade_offs_and_questions():
     assert any("Transport" in q or "transport" in q for q in a.questions_for_vendor)
     assert any("does not meet your request" in t for t in b.trade_offs)
     assert any("more than the cheapest" in t for t in b.trade_offs)
-
 
 
 def test_failed_extraction_is_ineligible():
