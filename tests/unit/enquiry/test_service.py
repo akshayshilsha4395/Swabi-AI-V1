@@ -227,7 +227,7 @@ def test_honeymoon_example_reports_required_answers_not_given(
     assert r.extraction.travel_date_end is None
     assert r.extraction.date_flexibility is not None
     assert r.extraction.trip_type == "family"
-    assert r.extraction.requirements.accommodation == "Luxury 4-star or 5-star Resort"
+    assert r.extraction.requirements.accommodation is None
     assert r.extraction.property_type == "resort+houseboat"
     assert r.extraction.duration_nights == 5
     assert r.extraction.requirements.transport == "Private Cab"
@@ -246,9 +246,11 @@ def test_honeymoon_example_reports_required_answers_not_given(
     assert "candlelight dinner" not in special_requests.casefold()
     assert "scenic views" not in special_requests.casefold()
     assert {"4-star", "5-star"}.issubset(r.extraction.tags)
-    assert r.missing_fields == ["travel_date", "travel_date_end", "tour_guide"]
+    assert r.missing_fields == [
+        "travel_date", "travel_date_end", "accommodation", "tour_guide",
+    ]
     assert [question.field for question in r.clarifying_questions] == r.missing_fields
-    assert r.completeness == 0.7
+    assert r.completeness == 0.6
     expected_extraction = r.extraction.model_dump()
     repeated = svc.understand(message)
     assert repeated.extraction.model_dump() == expected_extraction
@@ -325,9 +327,7 @@ def test_family_example_preserves_dates_destinations_transport_and_room_type(
     assert r.extraction.description is not None
     assert "Shimla, Manali and Solang Valley" in r.extraction.description
     assert "4 adults and 2 children (ages 5, 10)" in r.extraction.description
-    assert r.extraction.requirements.accommodation == (
-        "4-star Hotel or comfortable Mountain Resort"
-    )
+    assert r.extraction.requirements.accommodation is None
     assert r.extraction.property_type == "hotel+resort"
     assert r.extraction.requirements.transport == "Private Tempo Traveller"
     assert r.extraction.rooms == 2
@@ -336,9 +336,11 @@ def test_family_example_preserves_dates_destinations_transport_and_room_type(
         in (r.extraction.requirements.special_requests or "").casefold()
     )
     assert "Pickup from Chandigarh" in (r.extraction.requirements.special_requests or "")
-    assert r.missing_fields == ["travel_date", "travel_date_end", "tour_guide"]
+    assert r.missing_fields == [
+        "travel_date", "travel_date_end", "accommodation", "tour_guide",
+    ]
     assert [question.field for question in r.clarifying_questions] == r.missing_fields
-    assert r.completeness == 0.7
+    assert r.completeness == 0.6
 
 
 def test_duration_does_not_create_date_end(patch_gateway, mock_gateway):
@@ -549,7 +551,36 @@ def test_hotel_and_resort_ratings_are_preserved_separately(
 
     result = svc.understand("I want a 4-star hotel or a 5-star resort in Goa")
 
-    assert result.extraction.requirements.accommodation == ("4-star Hotel or 5-star Resort")
+    assert result.extraction.requirements.accommodation is None
+    assert FIELD_ACCOMMODATION in result.missing_fields
+
+
+def test_unrated_luxury_hotel_requires_accommodation_clarification(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(accommodation="Hotel"),
+    )
+
+    result = svc.understand("We want comfortable luxury hotels")
+
+    assert result.extraction.requirements.accommodation is None
+    assert result.extraction.property_type == "hotel"
+    assert FIELD_ACCOMMODATION in result.missing_fields
+
+
+def test_explicit_hotel_rating_takes_precedence_over_luxury_label(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(accommodation="Hotel"),
+    )
+
+    result = svc.understand("We want a luxury 5-star hotel")
+
+    assert result.extraction.requirements.accommodation == "5-Star Hotel"
 
 
 def test_private_cab_does_not_make_houseboat_private(
@@ -633,6 +664,40 @@ def test_solo_traveler_budget_defaults_to_per_person(patch_gateway, mock_gateway
     assert result.extraction.budget.is_per_person is True
 
 
+def test_solo_total_budget_is_per_person(patch_gateway, mock_gateway):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=1,
+        budget=EnquiryBudget(amount=34000, currency="INR", is_per_person=False),
+    )
+
+    result = svc.understand("I am travelling solo. My total budget is 34k INR.")
+
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is True
+
+
+def test_named_first_person_solo_ignores_plural_preference_wording(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        traveler_details=[TravelerDetail(name="Aman", type="adult")],
+        budget=EnquiryBudget(amount=34000, currency="INR", is_per_person=False),
+    )
+
+    result = svc.understand(
+        "I (Aman 32) am planning a backpacking trip to Shimla. "
+        "We want clean budget hostels and homestays. "
+        "Budget is ₹34,000 INR total."
+    )
+
+    assert result.extraction.travelers == 1
+    assert result.extraction.adults == 1
+    assert result.extraction.trip_type == "myself"
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is True
+
+
 def test_first_person_trip_without_companions_defaults_to_one_traveler(
     patch_gateway,
     mock_gateway,
@@ -681,6 +746,24 @@ def test_explicit_total_budget_is_not_per_person(patch_gateway, mock_gateway):
     assert result.extraction.budget.is_per_person is False
 
 
+def test_total_budget_scope_is_not_hidden_by_budget_trip_descriptor(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=2,
+        budget=EnquiryBudget(amount=34000, currency="INR"),
+    )
+
+    result = svc.understand(
+        "I am planning a budget backpacking trip for two. "
+        "Budget is ₹34,000 INR total."
+    )
+
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is False
+
+
 def test_explicit_per_person_budget_applies_to_multiple_travelers(
     patch_gateway,
     mock_gateway,
@@ -696,7 +779,10 @@ def test_explicit_per_person_budget_applies_to_multiple_travelers(
     assert result.extraction.budget.is_per_person is True
 
 
-def test_unspecified_group_budget_scope_stays_unknown(patch_gateway, mock_gateway):
+def test_unspecified_multi_traveler_budget_defaults_to_group_total(
+    patch_gateway,
+    mock_gateway,
+):
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
         travelers=4,
         description="A trip with a total budget of 4k INR.",
@@ -706,8 +792,7 @@ def test_unspecified_group_budget_scope_stays_unknown(patch_gateway, mock_gatewa
     result = svc.understand("We are 4 people and our budget is 4k INR.")
 
     assert result.extraction.budget is not None
-    assert result.extraction.budget.is_per_person is None
-    assert "total budget" not in result.extraction.description.casefold()
+    assert result.extraction.budget.is_per_person is False
 
 
 def test_travelers_are_derived_from_explicit_adults_and_children(

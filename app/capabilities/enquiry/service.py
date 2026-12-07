@@ -36,6 +36,7 @@ from app.capabilities.enquiry.constants import (
     MAX_CLARIFYING_QUESTIONS,
     REQUIRED_FIELDS,
     UNCONFIRMED_NEGATIVE_VALUES,
+    Accommodation,
     EnquiryFlag,
     PropertyType,
     TourGuide,
@@ -146,7 +147,7 @@ _QUESTION_TEMPLATES: dict[str, str] = {
     FIELD_TRAVEL_DATE_END: "What date would you like to end your trip?",
     FIELD_TRAVELERS: "How many travellers?",
     FIELD_BUDGET: "Do you have a budget range in mind?",
-    FIELD_ACCOMMODATION: "What type of accommodation would you prefer: budget hotel, 3-star, 4-star, luxury hotel, resort, or homestay?",
+    FIELD_ACCOMMODATION: "Please choose an accommodation option: 3-Star Hotel, 4-Star Hotel, 5-Star Hotel, Luxury Resort, Houseboat, Homestay, or Villa.",
     FIELD_TRANSPORT: "What transport would you prefer?",
     FIELD_MEALS: "What meal arrangement would you prefer: breakfast only, breakfast and dinner, all meals, or no meals?",
     FIELD_TOUR_GUIDE: (
@@ -489,6 +490,8 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     has_resort = re.search(r"\bresorts?\b", message, re.IGNORECASE) is not None
     has_hotel = re.search(r"\bhotels?\b", message, re.IGNORECASE) is not None
     has_houseboat = re.search(r"\bhouse\s*boats?\b", message, re.IGNORECASE) is not None
+    has_homestay = re.search(r"\bhomestays?\b", message, re.IGNORECASE) is not None
+    has_villa = re.search(r"\bvillas?\b", message, re.IGNORECASE) is not None
 
     _preserve_extraction_details(extraction)
     _apply_explicit_negative_preferences(message, extraction)
@@ -520,65 +523,40 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
 
     ratings = list(dict.fromkeys(_STAR_RATING_PATTERN.findall(message)))
 
+    accommodation_type_count = sum(
+        (has_hotel, has_resort, has_houseboat, has_homestay, has_villa)
+    )
     if has_hotel and has_resort:
-        hotel_rating_match = re.search(
-            r"\b([3-5])\s*[- ]?star\s+hotels?\b",
-            message,
-            re.IGNORECASE,
-        )
-        resort_rating_match = re.search(
-            r"\b([3-5])\s*[- ]?star\s+resorts?\b",
-            message,
-            re.IGNORECASE,
-        )
-
-        hotel_label = f"{hotel_rating_match.group(1)}-star Hotel" if hotel_rating_match else "Hotel"
-
-        resort_label = (
-            f"{resort_rating_match.group(1)}-star Resort" if resort_rating_match else "Resort"
-        )
-
-        if not resort_rating_match and ratings and not hotel_rating_match:
-            resort_label = " or ".join(f"{rating}-star" for rating in ratings) + " Resort"
-
-        if re.search(r"\bluxury\b", normalized):
-            resort_label = f"Luxury {resort_label}"
-
-        if re.search(r"\bcomfortable\b", normalized):
-            resort_label = f"comfortable {resort_label}"
-
-        if re.search(r"\bmountain\b", normalized):
-            resort_label = resort_label.replace("Resort", "Mountain Resort")
-            _append_unique(extraction.tags, "mountain")
-
-        separator = " or " if re.search(r"\bor\b", normalized) else " and "
-
-        req.accommodation = f"{hotel_label}{separator}{resort_label}"
-
         extraction.property_type = (
             PropertyType.HOTEL_RESORT_AND_HOUSEBOAT.value
             if has_houseboat
             else PropertyType.HOTEL_AND_RESORT.value
         )
-
-    elif has_resort:
-        rating_text = " or ".join(f"{rating}-star" for rating in ratings)
-        luxury = "Luxury " if re.search(r"\bluxury\b", normalized) else ""
-        req.accommodation = f"{luxury}{rating_text + ' ' if rating_text else ''}Resort"
-
-        extraction.property_type = (
-            PropertyType.RESORT_AND_HOUSEBOAT.value if has_houseboat else PropertyType.RESORT.value
-        )
-
+    if accommodation_type_count > 1:
+        req.accommodation = None
+        if has_resort and has_houseboat and not has_hotel:
+            extraction.property_type = PropertyType.RESORT_AND_HOUSEBOAT.value
     elif has_hotel:
-        rating_text = " or ".join(f"{rating}-star" for rating in ratings)
-        req.accommodation = f"{rating_text + ' ' if rating_text else ''}Hotel"
+        req.accommodation = (
+            " or ".join(f"{rating}-Star Hotel" for rating in ratings) if ratings else None
+        )
         extraction.property_type = PropertyType.HOTEL.value
-
     elif has_houseboat:
-        if not req.accommodation or "houseboat" in req.accommodation.casefold():
-            req.accommodation = "Houseboat"
+        req.accommodation = Accommodation.HOUSEBOAT.value
         extraction.property_type = PropertyType.HOUSEBOAT.value
+    elif has_resort:
+        req.accommodation = (
+            Accommodation.LUXURY_RESORT.value
+            if re.search(r"\bluxury\b", normalized)
+            else None
+        )
+        extraction.property_type = PropertyType.RESORT.value
+    elif has_homestay:
+        req.accommodation = Accommodation.HOMESTAY.value
+        extraction.property_type = PropertyType.HOMESTAY.value
+    elif has_villa:
+        req.accommodation = Accommodation.VILLA.value
+        extraction.property_type = PropertyType.VILLA.value
 
     for rating in ratings:
         _append_unique(extraction.tags, f"{rating}-star")
@@ -723,6 +701,12 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
             special_requests = f"{special_requests}; {match.group().strip()}".strip("; ")
 
     req.special_requests = _normalize_special_requests(special_requests)
+
+
+def _enforce_accommodation_options(extraction: EnquiryExtraction) -> None:
+    allowed = {option.value for option in Accommodation}
+    if extraction.requirements.accommodation not in allowed:
+        extraction.requirements.accommodation = None
 
 
 def _canonicalize_activities(activities: list[str]) -> list[str]:
@@ -920,28 +904,35 @@ def _normalize_trip_type(message: str, extraction: EnquiryExtraction) -> None:
 
 
 def _budget_scope_from_message(message: str, travelers: int | None) -> bool | None:
-    scope_match = re.search(
-        r"[^.;!?]{0,180}\bbudget\b[^.;!?]{0,180}",
-        message,
-        re.IGNORECASE,
-    )
-    context = scope_match.group() if scope_match is not None else message
+    budget_mentions = list(re.finditer(r"\bbudget\b", message, re.IGNORECASE))
+    contexts = [
+        message[max(0, match.start() - 180) : min(len(message), match.end() + 180)]
+        for match in budget_mentions
+    ] or [message]
 
-    if re.search(
-        r"\bper\s+person\b|\bper\s+travell?er\b|\beach\b",
-        context,
-        re.IGNORECASE,
+    if any(
+        re.search(
+            r"\bper\s+person\b|\bper\s+travell?er\b|\beach\b",
+            context,
+            re.IGNORECASE,
+        )
+        for context in contexts
     ):
         return True
-    if re.search(
-        r"\btotal\b|\bfor\s+both\s+of\s+us\b|\bwhole\s+group\b"
-        r"|\bentire\s+group\b|\bfor\s+all\s+of\s+us\b",
-        context,
-        re.IGNORECASE,
-    ):
-        return False
     if travelers == 1:
         return True
+    if any(
+        re.search(
+            r"\btotal\b|\bfor\s+both\s+of\s+us\b|\bwhole\s+group\b"
+            r"|\bentire\s+group\b|\bfor\s+all\s+of\s+us\b",
+            context,
+            re.IGNORECASE,
+        )
+        for context in contexts
+    ):
+        return False
+    if travelers is not None and travelers > 1:
+        return False
     return None
 
 
@@ -1120,7 +1111,11 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
     elif explicit_total is not None:
         extraction.travelers = explicit_total
     elif extraction.travelers is None and _is_first_person_solo_request(message):
-        extraction.travelers = 1
+        details = _valid_traveler_details(extraction)
+        if len(details) <= 1:
+            extraction.travelers = 1
+            if len(details) == 1 and details[0].type == "adult":
+                extraction.adults = 1
 
 
 def _is_first_person_solo_request(message: str) -> bool:
@@ -1128,8 +1123,11 @@ def _is_first_person_solo_request(message: str) -> bool:
         return True
 
     first_person_trip = re.search(
-        r"\bI\s+(?:want|would like|plan|am planning|intend|hope|need)\s+to\s+"
-        r"(?:travel|go|visit)\b",
+        r"\bI\s*(?:\([^)]*\)\s*)?(?:"
+        r"(?:want|would like|plan|intend|hope|need)\s+to\s+(?:travel|go|visit)\b"
+        r"|(?:(?:am\s+)?planning|plan)\b[^.!?]{0,80}\b"
+        r"(?:trip|travel|travell?ing|go|visit|holiday|vacation)\b"
+        r"|am\s+travell?ing\b)",
         message,
         re.IGNORECASE,
     )
@@ -1137,8 +1135,11 @@ def _is_first_person_solo_request(message: str) -> bool:
         return False
 
     group_context = re.search(
-        r"\b(?:we|us|our|group|party|family|families|friends|couple|"
+        r"\b(?:group|party|family|families|friends|couple|"
         r"two of us|three of us|four of us)\b"
+        r"|\bwe\s+(?:are\s+(?:planning|travelling|traveling|going)|"
+        r"will\s+(?:travel|go|visit)|(?:plan|intend|hope|want)\s+to\s+"
+        r"(?:travel|go|visit))\b"
         r"|\b(?:with|and)\s+(?:my|our|the|a|an)\s+"
         r"(?:brothers?|sisters?|siblings?|parents?|mother|father|sons?|"
         r"daughters?|wife|husband|spouse|friends?|people|travellers?|travelers?)\b"
@@ -1480,6 +1481,7 @@ def understand(
         extraction = _merge_with_previous(previous_extraction, extraction)
         _apply_traveler_consistency(message, extraction)
         _preserve_extraction_details(extraction)
+    _enforce_accommodation_options(extraction)
     _apply_budget_scope_fallback(message, extraction)
     _normalize_trip_type(message, extraction)
 
