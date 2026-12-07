@@ -302,8 +302,9 @@ def fetch_analysis_input(
                 "the vendor's bid amount is used, not any pending counter-offer."
             )
         eligible.append(bid)
-        if enquiry.budget is not None:
-            warnings.append("Enquiry budget currency is not provided by the API; INR assumed.")
+
+    if enquiry.budget is not None:
+        warnings.append("Enquiry budget currency is not provided by the API; INR assumed.")
 
     log.info(
         "bid_analysis_input_loaded",

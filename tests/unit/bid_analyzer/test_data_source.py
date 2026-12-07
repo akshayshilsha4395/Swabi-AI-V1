@@ -142,6 +142,9 @@ def test_happy_path_filters_and_flags(monkeypatch):
     assert out.enquiry.budget_currency == "INR"
     assert out.enquiry.budget_currency_assumed is True
     assert any("b4" in w and "INR" in w for w in out.warnings)
+    assert out.warnings.count(
+        "Enquiry budget currency is not provided by the API; INR assumed."
+    ) == 1
 
 
 def test_pagination_collects_all_pages(monkeypatch):

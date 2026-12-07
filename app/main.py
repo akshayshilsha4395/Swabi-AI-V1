@@ -147,7 +147,6 @@ app = FastAPI(
 USER_JWT_ROUTE_PREFIXES: tuple[str, ...] = (
     "/enquiry",
     "/assistant",
-    "/api/v1/bids",
     # future user-facing routes are added here as they land
 )
 

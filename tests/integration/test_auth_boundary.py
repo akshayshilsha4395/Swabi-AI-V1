@@ -17,6 +17,7 @@ def test_guardrail_route_not_in_user_jwt_allow_list():
     """Sanity check: the guardrail route must be excluded from JWT capture."""
     for prefix in USER_JWT_ROUTE_PREFIXES:
         assert not "/api/v1/validate-message".startswith(prefix)
+        assert not "/api/v1/bids/analyze".startswith(prefix)
 
 
 def test_guardrail_route_does_not_capture_user_jwt(monkeypatch):

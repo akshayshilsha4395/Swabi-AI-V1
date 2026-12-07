@@ -139,6 +139,9 @@ def match_accommodation(asked: str | None, offer: ExtractedOffer) -> Requirement
     req_stars = {int(s) for s in _STAR_RE.findall(asked)}
     req_types = _types(asked)
     vendor_types = _types(vendor_text)
+    requested_types = "/".join(sorted(req_types))
+    offered_types = "/".join(sorted(vendor_types))
+    type_description = f"asked {requested_types}, offered {offered_types}"
     parts: list[Part] = []
 
     if req_types:
@@ -147,24 +150,9 @@ def match_accommodation(asked: str | None, offer: ExtractedOffer) -> Requirement
         elif vendor_types & req_types:
             parts.append((M.MATCH, "property type matches"))
         elif vendor_types <= _CLOSE_TYPES and req_types <= _CLOSE_TYPES:
-            requested_types = "/".join(sorted(req_types))
-            offered_types = "/".join(sorted(vendor_types))
-            type_description = (
-                f"asked {requested_types}, offered {offered_types}"
-            )
-            parts.append(
-                (
-                    M.PARTIAL,
-                    type_description,
-                )
-            )
+            parts.append((M.PARTIAL, type_description))
         else:
-            parts.append(
-                (
-                    M.MISMATCH,
-                    type_description,
-                )
-            )
+            parts.append((M.MISMATCH, type_description))
 
     if req_stars:
         lowest = min(req_stars)

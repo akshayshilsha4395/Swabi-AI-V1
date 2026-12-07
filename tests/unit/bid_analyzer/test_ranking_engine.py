@@ -60,6 +60,19 @@ def test_cheapest_bid_with_poor_fit_does_not_win():
     assert result.close_call is True  # A and C are within 3 points
 
 
+def test_unscored_eligible_bid_ranks_after_scored_bids():
+    bids = [_bid("unscored", 0), _bid("scored", 75000)]
+    reports = [_report("unscored"), _report("scored", **ALL_MATCH)]
+
+    result = _rank(bids, reports)
+
+    by_id = {offer.bid_id: offer for offer in result.ranked}
+    assert by_id["unscored"].eligible is True
+    assert by_id["unscored"].rank_value is None
+    assert result.ranked[0].bid_id == "scored"
+    assert result.ranked[1].bid_id == "unscored"
+
+
 def test_unknown_is_not_scored_as_a_negative_but_lowers_confidence():
     solid = _rank([_bid("A", 75000)], [_report("A", **ALL_MATCH)]).ranked[0]
     vague = _rank(
