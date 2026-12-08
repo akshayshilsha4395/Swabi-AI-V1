@@ -8,7 +8,7 @@ import pytest
 
 from app.capabilities.support.greeting import (
     GREETING_PROMPT_VERSION,
-    GreetingAnswer,
+    ConversationalIntent,
     GreetingClassification,
 )
 from app.capabilities.support.intent_resolver import ResolvedIntent
@@ -81,6 +81,7 @@ def patch_version_ok():
     [
         "what query i send you last?",
         "so what i asked you previously in this conversation?",
+        "which is my last query",
     ],
 )
 def test_explicit_last_question_uses_prior_user_turn_without_rag(retriever, question):
@@ -118,10 +119,10 @@ def test_greeting_only_bypasses_intent_resolution_and_rag(monkeypatch, retriever
     classifier = MagicMock()
     classifier.classify.return_value = GreetingClassification(
         greeting_only=True,
+        intent=ConversationalIntent.GREETING,
         confidence=0.97,
     )
     gateway = MagicMock()
-    gateway.generate_structured_sync.return_value = GreetingAnswer(answer="Good morning!")
     monkeypatch.setattr(service, "_get_greeting_classifier", lambda: classifier)
     monkeypatch.setattr(service, "_get_gateway", lambda: gateway)
     resolver = MagicMock()
@@ -132,7 +133,7 @@ def test_greeting_only_bypasses_intent_resolution_and_rag(monkeypatch, retriever
         retriever=retriever,
     )
 
-    assert response.answer == "Good morning!"
+    assert response.answer == "Hello! Welcome to Swabi Support. How can I help you today?"
     assert response.answer_type == AnswerType.ANSWERED
     assert response.citations == []
     assert response.retrieval_mode_used == "not_applicable"
@@ -141,10 +142,70 @@ def test_greeting_only_bypasses_intent_resolution_and_rag(monkeypatch, retriever
     assert response.prompt_version == GREETING_PROMPT_VERSION
     assert response.live_data_used is False
     assert response.live_data_sources == []
-    classifier.classify.assert_called_once_with("Hi, Good Morning")
+    classifier.classify.assert_called_once_with(
+        "Hi, Good Morning",
+        conversation_history=[],
+    )
     resolver.resolve.assert_not_called()
     retriever.search.assert_not_called()
-    gateway.generate_structured_sync.assert_called_once()
+    gateway.generate_structured_sync.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("intent", "message", "expected_answer"),
+    [
+        (
+            ConversationalIntent.GRATITUDE,
+            "Thanks so much!",
+            "You're most welcome! We're happy to help. Please contact us again if you need "
+            "any further assistance.",
+        ),
+        (
+            ConversationalIntent.ACKNOWLEDGEMENT,
+            "Okay, got it.",
+            "Glad I could help. Please let me know if you need anything else.",
+        ),
+        (
+            ConversationalIntent.APOLOGY,
+            "Sorry about that.",
+            "No need to apologize. We're here to help - what can we assist you with?",
+        ),
+        (
+            ConversationalIntent.FAREWELL,
+            "That's all, goodbye.",
+            "Goodbye! Thank you for contacting Swabi Support. Please reach out again if you "
+            "need any further assistance.",
+        ),
+    ],
+)
+def test_social_messages_use_one_classification_call_and_no_support_pipeline(
+    monkeypatch, retriever, intent, message, expected_answer
+):
+    from app.capabilities.support import service
+
+    classifier = MagicMock()
+    classifier.classify.return_value = GreetingClassification(
+        greeting_only=True,
+        intent=intent,
+        confidence=0.97,
+    )
+    gateway = MagicMock()
+    monkeypatch.setattr(service, "_get_greeting_classifier", lambda: classifier)
+    monkeypatch.setattr(service, "_get_gateway", lambda: gateway)
+    resolver = MagicMock()
+    monkeypatch.setattr(service, "_get_resolver", lambda: resolver)
+
+    response = ask(
+        SupportAskRequest(question=message, audience=Audience.CUSTOMER),
+        retriever=retriever,
+    )
+
+    assert response.answer == expected_answer
+    assert response.answer_type == AnswerType.ANSWERED
+    classifier.classify.assert_called_once()
+    gateway.generate_structured_sync.assert_not_called()
+    resolver.resolve.assert_not_called()
+    retriever.search.assert_not_called()
 
 
 def test_greeting_with_support_question_uses_existing_rag(
@@ -155,6 +216,7 @@ def test_greeting_with_support_question_uses_existing_rag(
     classifier = MagicMock()
     classifier.classify.return_value = GreetingClassification(
         greeting_only=False,
+        intent=ConversationalIntent.OTHER,
         confidence=0.98,
     )
     monkeypatch.setattr(service, "_get_greeting_classifier", lambda: classifier)
@@ -170,7 +232,7 @@ def test_greeting_with_support_question_uses_existing_rag(
 
     response = ask(
         SupportAskRequest(
-            question="Hi, how does the cancellation policy work?",
+            question="Thanks, can you explain the cancellation policy?",
             audience=Audience.CUSTOMER,
         ),
         retriever=retriever,
@@ -189,10 +251,10 @@ def test_prepared_greeting_skips_resolver_and_retriever(monkeypatch):
     classifier = MagicMock()
     classifier.classify.return_value = GreetingClassification(
         greeting_only=True,
+        intent=ConversationalIntent.GREETING,
         confidence=0.95,
     )
     gateway = MagicMock()
-    gateway.generate_structured_sync.return_value = GreetingAnswer(answer="Hello!")
     monkeypatch.setattr(service, "_get_greeting_classifier", lambda: classifier)
     monkeypatch.setattr(service, "_get_gateway", lambda: gateway)
     resolver = MagicMock()
@@ -210,6 +272,7 @@ def test_prepared_greeting_skips_resolver_and_retriever(monkeypatch):
     resolver.resolve.assert_not_called()
     retriever.search.assert_not_called()
     retriever.store.assert_not_called()
+    gateway.generate_structured_sync.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
