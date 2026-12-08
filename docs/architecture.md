@@ -584,10 +584,10 @@ The extraction schema covers three sources:
 - the **Swabi BRD** `CUST-ENQ-*` fields (for future UI additions)
 
 When the UI and BRD disagree, both fields are included. Fields the UI
-does not render today (`rooms`, `property_type`, `property_preferences`, `trip_type`, `flags`,
-`adults`, `children[]`) are populated when the user mentions them and
-dormant otherwise. This avoids a second extraction pass when the two
-specs converge.
+does not render today (`rooms`, `property_type`, `property_preferences`,
+`trip_type`, `flags`, `adults`, `children[]`, `seniors`) are populated when
+the user mentions them and dormant otherwise. This avoids a second extraction
+pass when the two specs converge.
 
 Where the DTO and UI disagree (e.g. accommodation is single-select in
 the DTO, multi-select in the UI), the AI follows the **DTO** so the
@@ -608,43 +608,67 @@ Everything downstream is deterministic:
 - `missing_fields` — computed from the extraction in a fixed order.
 - `clarifying_questions` — one template-backed question for every missing
   required field, in the same order as `missing_fields`.
-- `completeness` — `completed_required_fields / 9`, rounded to four decimal
+- `completeness` — `completed_required_fields / 10`, rounded to four decimal
   places.
 
 The frontend can rely on these being stable for a given extraction.
 
 ### Required-answer model
 
-The required fields are, in order: `destination`, `travel_date`,
+The ten required fields are, in order: `destination`, `travel_date`,
 `travel_date_end`, `accommodation`, `transport`, `meals`, `tour_guide`,
-`activities`, and `special_requests`. Budget, party size, duration, room
-count, date flexibility, and other descriptive fields are useful extraction
-data but do not affect completeness.
+`activities`, `special_requests`, and `traveler_names`. Budget, party size,
+duration, room count, date flexibility, and other descriptive fields are
+useful extraction data but do not affect completeness.
 
 `property_preferences` is an optional list for explicitly stated Travel for
 Work, Travel with Pets, Entire Apartment, and Couple Friendly preferences. It
 is returned when present but never creates a missing field or question.
 
-`null` or an empty list means unknown. Explicitly declined services are
-preserved as values such as `"No transport required"`,
-`["No Meals Required"]`, `"No"` for a guide, and `"No special requests"`.
-They remain missing until the traveller confirms the refusal, at which point
-the service asks one field-specific confirmation question without losing the
-original stated preference.
+`null` or an empty list means that no supported categorical choice was
+provided. Generic private transportation maps to `Private Cab`, and generic
+shared transportation maps to `Shared Coach`; explicit vehicle and seating
+details take precedence when stated. Unsupported local-transport or
+airport-transfer preferences are retained in `special_requests`. Dietary
+preferences are also retained there because the existing meal options encode
+meal times, not dietary types.
 
-An explicitly named itinerary city is enough evidence for a generic activity
-such as `"Sightseeing in Jaipur"`; the service does not infer individual
-attractions or experiences.
+A combined luxury hotels-and-resorts request without a hotel star rating
+normalizes to `Luxury Resort`; `property_type` retains `hotel+resort`. Other
+unsupported or ambiguous multi-type accommodation requests remain unresolved.
+For hotels alone, an explicit luxury/premium qualifier without a star rating
+maps to `5-Star Hotel`; this inference is not applied to resorts or homestays.
+An unrated hotel paired with exactly one supported homestay, houseboat, or villa
+uses that explicitly named option; `property_type` is `other` when no supported
+composite exists.
 
-Traveller composition is reconciled only from explicitly stated adult, child,
-and party counts. A total party size never implies that all travellers are
-adults, and a stated child without an age is retained with `age: null`. When
-explicit counts disagree, the stated composition is preserved and
-`traveller_count_review` is added instead of silently changing the request.
+The normalized `trip_type` response uses only the existing `myself`, `family`,
+and `others` values. Corporate, friends, honeymoon, romantic, and adventure
+trips map to `others`; no enum values are added or changed. A group tour
+coordinator remains a separate special request, and the service asks whether a
+supported tour guide is also needed when no guide type was given.
 
-Guide language or type is also evidence-bound: a generic guide request becomes
-`"Yes"`; a language/type is emitted only when the traveller states it. Clear
-activity/destination mismatches retain the requested activity and add
+`special_requests` contains explicitly requested extras that are not already
+represented by supported categorical fields; it omits duplicate transport or
+accommodation details.
+
+An explicitly named itinerary city maps to the existing `Local Sightseeing`
+activity; named stops are retained in `special_requests` or the description.
+The service does not infer individual attractions or experiences.
+
+Traveller composition is reconciled from party, adult, child, and senior
+counts. When no child or senior category is stated, identified travellers are
+classified as adults. A stated child without an age is retained with
+`age: null`. When explicit counts disagree, the composition is flagged with
+`traveller_count_review` and the response asks for confirmation.
+
+Guide language or type is also evidence-bound: only the existing guide choices
+are emitted. A group tour coordinator is kept separate from tour-guide
+classification. Total budgets retain `amount` and expose a rounded,
+deterministic `per_person_amount`; explicitly per-person budgets are not
+divided again.
+
+Clear activity/destination mismatches retain the requested activity and add
 `activity_destination_review`, allowing downstream review without discarding a
 user preference.
 

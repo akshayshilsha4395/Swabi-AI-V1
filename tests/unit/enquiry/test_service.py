@@ -226,25 +226,19 @@ def test_honeymoon_example_reports_required_answers_not_given(
     assert r.extraction.travel_date is None
     assert r.extraction.travel_date_end is None
     assert r.extraction.date_flexibility is not None
-    assert r.extraction.trip_type == "family"
+    assert r.extraction.trip_type == "others"
     assert r.extraction.requirements.accommodation is None
     assert r.extraction.property_type == "resort+houseboat"
     assert r.extraction.duration_nights == 5
     assert r.extraction.requirements.transport == "Private Cab"
-    assert {
-        "Houseboat Stay",
-        "Local Sightseeing",
-        "Candlelight Dinner",
-        "Scenic Views",
-        "Photography Spots",
-    }.issubset(r.extraction.requirements.activities)
+    assert r.extraction.requirements.activities == ["Houseboat Stay", "Local Sightseeing"]
     special_requests = r.extraction.requirements.special_requests
     assert special_requests is not None
     assert "peaceful locations" in special_requests
     assert "not too crowded" in special_requests
     assert "private houseboat stay for one night" in special_requests.casefold()
-    assert "candlelight dinner" not in special_requests.casefold()
-    assert "scenic views" not in special_requests.casefold()
+    assert "requested activity: candlelight dinner" in special_requests.casefold()
+    assert "requested activity: scenic views" in special_requests.casefold()
     assert {"4-star", "5-star"}.issubset(r.extraction.tags)
     assert r.missing_fields == [
         "travel_date", "travel_date_end", "accommodation", "tour_guide",
@@ -326,7 +320,8 @@ def test_family_example_preserves_dates_destinations_transport_and_room_type(
     assert r.extraction.travel_date is None
     assert r.extraction.description is not None
     assert "Shimla, Manali and Solang Valley" in r.extraction.description
-    assert "4 adults and 2 children (ages 5, 10)" in r.extraction.description
+    assert "3 adults and 2 children (ages 5, 10)" in r.extraction.description
+    assert r.extraction.seniors == 1
     assert r.extraction.requirements.accommodation is None
     assert r.extraction.property_type == "hotel+resort"
     assert r.extraction.requirements.transport == "Private Tempo Traveller"
@@ -337,10 +332,10 @@ def test_family_example_preserves_dates_destinations_transport_and_room_type(
     )
     assert "Pickup from Chandigarh" in (r.extraction.requirements.special_requests or "")
     assert r.missing_fields == [
-        "travel_date", "travel_date_end", "accommodation", "tour_guide",
+        "travel_date", "travel_date_end", "accommodation", "tour_guide", "traveler_names",
     ]
     assert [question.field for question in r.clarifying_questions] == r.missing_fields
-    assert r.completeness == 0.6
+    assert r.completeness == 0.5
 
 
 def test_duration_does_not_create_date_end(patch_gateway, mock_gateway):
@@ -530,7 +525,7 @@ def test_title_is_deterministic_and_descriptive(patch_gateway, mock_gateway):
 
     result = svc.understand("6-day honeymoon trip to Kerala")
 
-    assert result.extraction.title == "6-Day family trip to Kerala"
+    assert result.extraction.title == "6-Day honeymoon trip to Kerala"
 
 
 def test_title_falls_back_to_destination(patch_gateway, mock_gateway):
@@ -555,19 +550,84 @@ def test_hotel_and_resort_ratings_are_preserved_separately(
     assert FIELD_ACCOMMODATION in result.missing_fields
 
 
-def test_unrated_luxury_hotel_requires_accommodation_clarification(
+@pytest.mark.parametrize("model_accommodation", [None, "Luxury Resort"])
+def test_unrated_luxury_hotels_and_resorts_use_luxury_resort_choice(
+    patch_gateway,
+    mock_gateway,
+    model_accommodation,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(accommodation=model_accommodation)
+    )
+
+    result = svc.understand("We want luxury hotels and resorts in Kerala.")
+
+    assert result.extraction.requirements.accommodation == "Luxury Resort"
+    assert result.extraction.property_type == "hotel+resort"
+    assert FIELD_ACCOMMODATION not in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("message", "model_accommodation"),
+    [
+        ("We want comfortable luxury hotels", "Hotel"),
+        ("Please arrange premium hotels", None),
+    ],
+)
+def test_unrated_luxury_hotel_maps_to_five_star_option(
+    patch_gateway,
+    mock_gateway,
+    message,
+    model_accommodation,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(
+            accommodation=model_accommodation,
+            special_requests="Premium accommodation",
+        ),
+    )
+
+    result = svc.understand(message)
+
+    assert result.extraction.requirements.accommodation == "5-Star Hotel"
+    assert result.extraction.property_type == "hotel"
+    assert FIELD_ACCOMMODATION not in result.missing_fields
+    assert result.extraction.requirements.special_requests is None
+
+
+def test_luxury_homestay_keeps_its_existing_accommodation_option(
     patch_gateway,
     mock_gateway,
 ):
-    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
-        requirements=EnquiryRequirements(accommodation="Hotel"),
-    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
 
-    result = svc.understand("We want comfortable luxury hotels")
+    result = svc.understand("We want a luxury homestay.")
 
-    assert result.extraction.requirements.accommodation is None
-    assert result.extraction.property_type == "hotel"
-    assert FIELD_ACCOMMODATION in result.missing_fields
+    assert result.extraction.requirements.accommodation == "Homestay"
+    assert result.extraction.property_type == "homestay"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("We want comfortable hotels and homestays.", "Homestay"),
+        ("We want comfortable hotels and villas.", "Villa"),
+        ("We want comfortable hotels and houseboats.", "Houseboat"),
+    ],
+)
+def test_unrated_hotel_with_one_supported_stay_type_uses_that_type(
+    patch_gateway,
+    mock_gateway,
+    message,
+    expected,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(message)
+
+    assert result.extraction.requirements.accommodation == expected
+    assert result.extraction.property_type == "other"
+    assert FIELD_ACCOMMODATION not in result.missing_fields
 
 
 def test_explicit_hotel_rating_takes_precedence_over_luxury_label(
@@ -834,7 +894,7 @@ def test_adults_are_counted_from_complete_typed_traveler_names(
     [
         ("I want to travel solo.", 1, None, "myself"),
         ("I am travelling with my brother.", 2, None, "family"),
-        ("We are planning a honeymoon.", 2, "honeymoon", "family"),
+        ("We are planning a honeymoon.", 2, "honeymoon", "others"),
         ("We are travelling with friends.", 3, "friends", "others"),
         ("Plan a trip to Jammu.", None, None, "others"),
     ],
@@ -914,9 +974,11 @@ def test_transport_phrases_are_preserved_and_do_not_prompt_again(
 
     result = svc.understand("Plan a 3-day trip to Goa for 2 people with local transportation.")
 
-    assert result.extraction.requirements.transport == "Local Transportation"
-    assert "transport" not in result.missing_fields
-    assert all(question.field != "transport" for question in result.clarifying_questions)
+    assert result.extraction.requirements.transport is None
+    assert "Local transportation requested" in (
+        result.extraction.requirements.special_requests or ""
+    )
+    assert "transport" in result.missing_fields
 
 
 def test_public_transportation_is_normalized_to_local_transportation(
@@ -927,8 +989,70 @@ def test_public_transportation_is_normalized_to_local_transportation(
 
     result = svc.understand("I prefer public transportation.")
 
-    assert result.extraction.requirements.transport == "Local Transportation"
+    assert result.extraction.requirements.transport is None
+    assert "Local transportation requested" in (
+        result.extraction.requirements.special_requests or ""
+    )
+    assert "transport" in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("We prefer shared transportation.", "Shared Coach"),
+        ("We prefer shared transport.", "Shared Coach"),
+        ("Please arrange a shared shuttle.", "Shared Coach"),
+        ("We need a shared bus.", "Shared Coach"),
+        ("We need a 12-seater Tempo Traveller.", "Tempo Traveller (12-Seater)"),
+        ("We need a Tempo Traveler with 12 seats.", "Tempo Traveller (12-Seater)"),
+        ("We need a 12 seat tempo traveller.", "Tempo Traveller (12-Seater)"),
+    ],
+)
+def test_transport_synonyms_map_to_supported_constants(
+    patch_gateway,
+    mock_gateway,
+    message,
+    expected,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(message)
+
+    assert result.extraction.requirements.transport == expected
     assert "transport" not in result.missing_fields
+
+
+def test_four_wheel_drive_suv_details_survive_transport_normalization(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand("We need a private 4x4 SUV.")
+
+    assert result.extraction.requirements.transport == "Private SUV"
+    assert "4x4 suv requested" in (
+        result.extraction.requirements.special_requests or ""
+    ).casefold()
+
+
+def test_shared_transport_is_not_repeated_in_special_requests(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(
+            transport="Shared Transportation",
+            special_requests="Shared transportation requested",
+        )
+    )
+
+    result = svc.understand("We prefer shared transportation.")
+
+    assert result.extraction.requirements.transport == "Shared Coach"
+    assert "shared transportation" not in (
+        result.extraction.requirements.special_requests or ""
+    ).casefold()
 
 
 def test_single_room_sets_room_count_to_one(patch_gateway, mock_gateway):
@@ -967,11 +1091,14 @@ def test_airport_transfers_are_transport_not_only_special_requests(
 
     result = svc.understand("Plan a 3-day trip to Goa for 2 people with airport transfers.")
 
-    assert result.extraction.requirements.transport == "Airport Transfers"
-    assert "transport" not in result.missing_fields
+    assert result.extraction.requirements.transport is None
+    assert "Airport transfers requested" in (
+        result.extraction.requirements.special_requests or ""
+    )
+    assert "transport" in result.missing_fields
 
 
-def test_private_transport_and_requested_stops_are_preserved(
+def test_generic_private_transport_maps_to_supported_cab_and_preserves_stops(
     patch_gateway,
     mock_gateway,
 ):
@@ -991,12 +1118,9 @@ def test_private_transport_and_requested_stops_are_preserved(
         "3 adults. Visit Jaipur, Jodhpur and Udaipur with private transportation."
     )
 
-    assert result.extraction.requirements.transport == "Private Transportation"
-    assert result.extraction.requirements.activities == [
-        "Sightseeing in Jaipur",
-        "Sightseeing in Jodhpur",
-        "Sightseeing in Udaipur",
-    ]
+    assert result.extraction.requirements.transport == "Private Cab"
+    assert "transport" not in result.missing_fields
+    assert result.extraction.requirements.activities == ["Local Sightseeing"]
     assert result.extraction.travel_date == "15/01/27"
     assert result.extraction.travel_date_end == "21/01/27"
     special = result.extraction.requirements.special_requests or ""
@@ -1018,9 +1142,13 @@ def test_total_people_do_not_imply_adults_and_specific_activity_wins(
 
     result = svc.understand("6-day Kerala trip for 2 people with couple photography")
 
-    assert result.extraction.adults is None
+    assert result.extraction.adults == 2
+    assert result.extraction.seniors == 0
     assert result.extraction.travelers == 2
-    assert result.extraction.requirements.activities == ["Couple Photography"]
+    assert result.extraction.requirements.activities == []
+    assert "requested activity: couple photography" in (
+        result.extraction.requirements.special_requests or ""
+    ).casefold()
 
 
 def test_explicit_traveller_composition_overrides_inconsistent_model_counts(
@@ -1088,6 +1216,8 @@ def test_explicit_no_special_requirements_requires_confirmation(
         ("I need a local language guide.", TourGuide.LOCAL_LANGUAGE),
         ("I need a photography guide.", TourGuide.PHOTOGRAPHY),
         ("I need an adventure guide.", TourGuide.ADVENTURE),
+        ("I need an experienced mountain tour guide.", TourGuide.ADVENTURE),
+        ("We need a guide for high-altitude trekking.", TourGuide.ADVENTURE),
         ("I prefer an optional guide.", TourGuide.OPTIONAL),
     ],
 )
@@ -1198,8 +1328,8 @@ def test_name_question_uses_total_when_adult_composition_is_not_explicit(
     result = svc.understand("I am travelling with my brother.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert result.extraction.adults is None
-    assert question.question == "Please provide your name and the name of the other traveller."
+    assert result.extraction.adults == 2
+    assert question.question == "Please provide the names of the two adults."
 
 
 def test_all_adult_names_missing_prompts_for_both_names(patch_gateway, mock_gateway):
@@ -1405,10 +1535,42 @@ def test_equivalent_generic_sightseeing_labels_are_deduplicated(
 
     result = svc.understand("We would like a backwater cruise and sightseeing")
 
-    assert result.extraction.requirements.activities == [
-        "Backwater Cruise",
-        "Local Sightseeing",
-    ]
+    assert result.extraction.requirements.activities == ["Local Sightseeing"]
+    assert "requested activity: backwater cruise" in (
+        result.extraction.requirements.special_requests or ""
+    ).casefold()
+
+
+def test_unmapped_experiences_from_description_are_preserved(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        description=(
+            "Adventure trip with activities such as high-altitude sightseeing, "
+            "mountain drives, monasteries, village exploration, photography, "
+            "camping and stargazing; oxygen support requested."
+        ),
+        requirements=EnquiryRequirements(
+            activities=["Local Sightseeing"],
+            special_requests=(
+                "Experienced drivers; Camping; Stargazing; Requested activity: Photography"
+            ),
+        ),
+    )
+
+    result = svc.understand(
+        "An adventure trip with high-altitude sightseeing, mountain drives, "
+        "monasteries, village exploration, photography, camping and stargazing."
+    )
+
+    special = result.extraction.requirements.special_requests or ""
+    for detail in ("mountain drives", "monasteries", "village exploration"):
+        assert detail in special.casefold()
+    assert special.casefold().count("camping") == 1
+    assert special.casefold().count("stargazing") == 1
+    assert special.casefold().count("photography") == 1
+    assert "high-altitude sightseeing" not in special.casefold()
 
 
 def test_explicit_property_preferences_are_extracted_but_not_required(
@@ -1501,3 +1663,262 @@ def test_special_requests_omit_redundant_room_sentence(
     assert result.extraction.requirements.special_requests == (
         "Two family rooms; activities suitable for children"
     )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_total"),
+    [
+        ("A retreat for 4 employees.", 4),
+        ("A trip for three colleagues.", 3),
+        ("A team of five is travelling.", 5),
+        ("A family of four members is travelling.", 4),
+    ],
+)
+def test_group_roles_produce_consistent_adult_counts(
+    patch_gateway,
+    mock_gateway,
+    message,
+    expected_total,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(message)
+
+    assert result.extraction.travelers == expected_total
+    assert result.extraction.adults == expected_total
+    assert result.extraction.children == []
+    assert result.extraction.seniors == 0
+
+
+def test_family_friendly_preferences_do_not_classify_travellers(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(
+        "A team of 4 employees wants child-friendly activities and a senior-friendly hotel."
+    )
+
+    assert result.extraction.travelers == 4
+    assert result.extraction.adults == 4
+    assert result.extraction.children == []
+    assert result.extraction.seniors == 0
+
+
+def test_mixed_adult_child_and_senior_counts_match_total(patch_gateway, mock_gateway):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(
+        "We are 5 people: 2 adults, 2 children aged 5 and 10, and 1 senior citizen."
+    )
+
+    assert result.extraction.travelers == 5
+    assert result.extraction.adults == 2
+    assert [child.age for child in result.extraction.children] == [5, 10]
+    assert result.extraction.seniors == 1
+    assert "traveller_count_review" not in result.extraction.flags
+
+
+def test_conflicting_composition_requests_confirmation(patch_gateway, mock_gateway):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand("We are 5 people: 2 adults and 2 children.")
+
+    assert result.extraction.travelers == 4
+    assert result.extraction.adults == 2
+    assert len(result.extraction.children) == 2
+    assert "traveller_count_review" in result.extraction.flags
+    question = next(
+        question for question in result.clarifying_questions if question.field == "traveler_names"
+    )
+    assert "category counts do not match" in question.question
+
+
+def test_total_budget_calculates_decimal_per_person_amount(patch_gateway, mock_gateway):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(
+        "Our total budget is ₹3,50,000 for 4 employees."
+    )
+
+    assert result.extraction.travelers == 4
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.amount == 350000
+    assert result.extraction.budget.currency == "INR"
+    assert result.extraction.budget.is_per_person is False
+    assert result.extraction.budget.per_person_amount == 87500
+
+
+def test_per_person_budget_is_not_divided_again(patch_gateway, mock_gateway):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=4,
+        budget=EnquiryBudget(amount=87500, currency="INR", is_per_person=True),
+    )
+
+    result = svc.understand("Our budget is ₹87,500 per person for 4 employees.")
+
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.amount == 87500
+    assert result.extraction.budget.per_person_amount == 87500
+
+
+def test_total_budget_rounds_half_up_and_skips_missing_travellers(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=3,
+        budget=EnquiryBudget(amount=100, is_per_person=False),
+    )
+
+    result = svc.understand("A total budget of 100 for 3 people.")
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.per_person_amount == 33.33
+
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        budget=EnquiryBudget(amount=100, is_per_person=False),
+    )
+    result = svc.understand("A total budget of 100.")
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.per_person_amount is None
+
+
+def test_semantic_synonyms_use_only_existing_categorical_options(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(
+        "A premium riverside resort for a corporate team outing, with a private SUV, "
+        "vegetarian food, conference facilities, customized activities, and a "
+        "professional group tour coordinator."
+    )
+    requirements = result.extraction.requirements
+    special = requirements.special_requests or ""
+
+    assert requirements.accommodation == "Luxury Resort"
+    assert result.extraction.property_type == "resort"
+    assert requirements.transport == "Private SUV"
+    assert requirements.tour_guide is None
+    assert result.extraction.trip_type == "others"
+    assert "riverside location" in special.casefold()
+    assert "vegetarian meals" in special.casefold()
+    assert "conference facilities" in special.casefold()
+    assert "group tour coordinator" in special.casefold()
+    assert "tour_guide" in result.missing_fields
+    guide_question = next(
+        question for question in result.clarifying_questions if question.field == "tour_guide"
+    )
+    assert "also need a tour guide" in guide_question.question
+    assert "activities" not in result.missing_fields
+
+
+def test_corporate_enquiry_uses_only_relevant_special_requests(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        destination="Rishikesh",
+        travel_date="15/03/27",
+        travel_date_end="18/03/27",
+        duration_days=4,
+        travelers=4,
+        adults=4,
+        budget=EnquiryBudget(
+            amount=350000,
+            currency="INR",
+            is_per_person=False,
+        ),
+        property_type="resort",
+        trip_type="business",
+        tags=["business", "luxury"],
+        requirements=EnquiryRequirements(
+            accommodation="Luxury Resort",
+            meals=["Breakfast", "Dinner"],
+            transport="Private Transportation",
+            activities=["River Rafting", "Local Sightseeing"],
+            special_requests=(
+                "Private transportation required; professional group tour coordinator "
+                "requested; conference facilities needed; group accommodation; "
+                "vegetarian meals; customized team activities; camping and bonfire "
+                "evenings; team-building activities and group entertainment; "
+                "Riverside location; Premium accommodation; Private transportation "
+                "requested"
+            ),
+        ),
+    )
+
+    result = svc.understand(
+        "We are planning a corporate team outing to Rishikesh from 15 March to "
+        "18 March 2027. 4 employees will travel. We want a premium riverside "
+        "resort with breakfast and dinner included, private transportation, and a "
+        "professional group tour coordinator. We are interested in river rafting, "
+        "team-building activities, camping, bonfire evenings, sightseeing, and "
+        "group entertainment. Special request for conference facilities, group "
+        "accommodation, vegetarian food options, and customized team activities. "
+        "Budget is ₹3,50,000 total."
+    )
+
+    extraction = result.extraction
+    special = extraction.requirements.special_requests or ""
+    assert extraction.trip_type == "others"
+    assert extraction.requirements.transport == "Private Cab"
+    assert "transport" not in result.missing_fields
+    assert extraction.requirements.tour_guide is None
+    assert "tour_guide" in result.missing_fields
+    guide_question = next(
+        question for question in result.clarifying_questions if question.field == "tour_guide"
+    )
+    assert "group tour coordinator" in guide_question.question
+    assert extraction.budget is not None
+    assert extraction.budget.is_per_person is False
+    assert extraction.budget.per_person_amount == 87500
+    assert "private transportation" not in special.casefold()
+    assert "premium accommodation" not in special.casefold()
+    for detail in (
+        "professional group tour coordinator",
+        "conference facilities",
+        "group accommodation",
+        "vegetarian meals",
+        "customized team activities",
+        "camping and bonfire evenings",
+        "team-building activities and group entertainment",
+        "riverside location",
+    ):
+        assert detail in special.casefold()
+
+
+def test_unsupported_categories_are_preserved_as_free_text_not_returned_as_options(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        trip_type="corporate_retreat",
+        flags=["invented_flag"],
+        requirements=EnquiryRequirements(
+            accommodation="Cabin",
+            meals=["Vegetarian Meals"],
+            transport="Private Transportation",
+            activities=["Candlelight Dinner"],
+        ),
+    )
+
+    result = svc.understand(
+        "A corporate team outing at a riverside cabin with private transportation, "
+        "vegetarian food, and a candlelight dinner."
+    )
+    requirements = result.extraction.requirements
+    special = requirements.special_requests or ""
+
+    assert requirements.accommodation is None
+    assert requirements.transport == "Private Cab"
+    assert requirements.meals == []
+    assert requirements.activities == []
+    assert result.extraction.trip_type == "others"
+    assert result.extraction.flags == []
+    assert "Cabin" in special
+    assert "Private transportation requested" not in special
+    assert "Candlelight Dinner" in special
+    assert "activities" not in result.missing_fields

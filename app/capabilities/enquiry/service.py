@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 from app.capabilities.enquiry.constants import (
     FIELD_ACCOMMODATION,
@@ -33,11 +34,13 @@ from app.capabilities.enquiry.constants import (
     FIELD_TRAVELER_NAMES,
     FIELD_TRAVELERS,
     FIELD_WHEN,
+    KNOWN_ACTIVITIES,
     MAX_CLARIFYING_QUESTIONS,
     REQUIRED_FIELDS,
     UNCONFIRMED_NEGATIVE_VALUES,
     Accommodation,
     EnquiryFlag,
+    Meal,
     PropertyType,
     TourGuide,
     Transport,
@@ -149,7 +152,9 @@ _QUESTION_TEMPLATES: dict[str, str] = {
     FIELD_BUDGET: "Do you have a budget range in mind?",
     FIELD_ACCOMMODATION: "Please choose an accommodation option: 3-Star Hotel, 4-Star Hotel, 5-Star Hotel, Luxury Resort, Houseboat, Homestay, or Villa.",
     FIELD_TRANSPORT: "What transport would you prefer?",
-    FIELD_MEALS: "What meal arrangement would you prefer: breakfast only, breakfast and dinner, all meals, or no meals?",
+    FIELD_MEALS: (
+        "Which meal option would you prefer: Breakfast, Lunch, Dinner, or All Meals?"
+    ),
     FIELD_TOUR_GUIDE: (
         "Which type of tour guide would you prefer: English Speaking Guide, "
         "Local Language Guide, Photography Guide, Adventure Guide, or Optional?"
@@ -260,6 +265,11 @@ def _build_enquiry_title(extraction: EnquiryExtraction) -> str:
     }
 
     descriptor = trip_labels.get(trip_type)
+    if descriptor is None:
+        descriptor = next(
+            (label for value, label in trip_labels.items() if value in extraction.tags),
+            None,
+        )
 
     if extraction.duration_days:
         duration = f"{extraction.duration_days}-Day"
@@ -440,6 +450,163 @@ def _normalize_special_requests(value: str) -> str | None:
     return "; ".join(normalized) or None
 
 
+def _remove_special_request_details(
+    extraction: EnquiryExtraction,
+    pattern: str,
+) -> None:
+    current = extraction.requirements.special_requests
+    if not current:
+        return
+    details = [
+        detail.strip(" ,.")
+        for detail in current.split(";")
+        if detail.strip(" ,.")
+        and not re.fullmatch(pattern, detail.strip(" ,."), re.IGNORECASE)
+    ]
+    extraction.requirements.special_requests = _normalize_special_requests(
+        "; ".join(details)
+    )
+
+
+def _generic_private_transport_requested(message: str) -> bool:
+    return bool(
+        re.search(r"\bprivate\s+transport(?:ation)?\b", message, re.IGNORECASE)
+        and not re.search(
+            r"\b(?:suv|cab|taxi|sedan|tempo\s+traveller|12[- ]seater|"
+            r"coach|bus|van|shuttle)\b",
+            message,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _shared_coach_transport_requested(message: str) -> bool:
+    if re.search(
+        r"\bshared\s+(?:coach|bus|shuttle)\b|\bgroup\s+shuttle\b",
+        message,
+        re.IGNORECASE,
+    ):
+        return True
+    return bool(
+        re.search(r"\bshared\s+transport(?:ation)?\b", message, re.IGNORECASE)
+        and not re.search(
+            r"\b(?:cab|taxi|car|van|suv|sedan|tempo\s+travell?er|motorcycle)\b",
+            message,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _tempo_traveller_12_seater_requested(message: str) -> bool:
+    normalized = message.casefold()
+    tempo = r"tempo\s+travell?er"
+    capacity = r"12\s*[- ]?\s*(?:seater|seats?|passengers?)"
+    return bool(
+        re.search(rf"\b{tempo}\b[^.!?]{{0,30}}\b{capacity}\b", normalized)
+        or re.search(rf"\b{capacity}\b[^.!?]{{0,30}}\b{tempo}\b", normalized)
+    )
+
+
+def _preserve_transport_specifications(
+    message: str,
+    extraction: EnquiryExtraction,
+) -> None:
+    drive_match = re.search(
+        r"\b(?:4\s*[x×]\s*4|4wd|four[- ]wheel[- ]drive|all[- ]wheel[- ]drive)\b",
+        message,
+        re.IGNORECASE,
+    )
+    if drive_match is None:
+        return
+
+    context = message[
+        max(0, drive_match.start() - 40) : min(len(message), drive_match.end() + 40)
+    ]
+    if not re.search(r"\b(?:suv|vehicle|car|transport|drive|driving)\b", context, re.IGNORECASE):
+        return
+
+    special_requests = extraction.requirements.special_requests or ""
+    if re.search(
+        r"\b(?:4\s*[x×]\s*4|4wd|four[- ]wheel[- ]drive|all[- ]wheel[- ]drive)\b",
+        special_requests,
+        re.IGNORECASE,
+    ):
+        return
+
+    drive_type = drive_match.group().casefold()
+    if re.search(r"\bsuv\b", context, re.IGNORECASE):
+        detail = (
+            "4x4 SUV requested"
+            if re.search(r"\b4\s*[x×]\s*4\b", drive_type)
+            else "4WD SUV requested"
+            if drive_type == "4wd"
+            else "Four-wheel-drive SUV requested"
+        )
+    else:
+        detail = (
+            "4x4 vehicle requested"
+            if re.search(r"\b4\s*[x×]\s*4\b", drive_type)
+            else "4WD vehicle requested"
+            if drive_type == "4wd"
+            else "Four-wheel-drive vehicle requested"
+        )
+    _append_requirement_detail(extraction, detail)
+
+
+def _activity_is_categorized(item: str, categories: set[str]) -> bool:
+    normalized = item.casefold()
+    if normalized in categories:
+        return True
+
+    category_patterns = {
+        "Local Sightseeing": r"\bsightseeing\b",
+        "Trekking": r"\btrek(?:king)?\b",
+        "Skiing": r"\bski(?:ing)?\b",
+        "Paragliding": r"\bparaglid(?:e|ing)\b",
+        "River Rafting": r"\b(?:river\s+)?raft(?:ing)?\b",
+        "Scuba Diving": r"\bscuba\s+div(?:e|ing)\b",
+        "Shikara Ride": r"\bshikara\b",
+        "Gulmarg Gondola": r"\bgulmarg\s+gondola\b",
+        "Houseboat Stay": r"\bhouse\s*boat\s+stay\b",
+        "Camel Safari": r"\bcamel\s+safari\b",
+    }
+    return any(
+        category.casefold() in categories and re.search(pattern, normalized)
+        for category, pattern in category_patterns.items()
+    )
+
+
+def _preserve_unmapped_activity_details(extraction: EnquiryExtraction) -> None:
+    description = extraction.description or ""
+    category_match = re.search(
+        r"\bactivities?\s+(?:include|including|such as|like)\s+"
+        r"(?P<items>[^.;!?]+)",
+        description,
+        re.IGNORECASE,
+    )
+    if category_match is None:
+        return
+
+    categories = {activity.casefold() for activity in extraction.requirements.activities}
+    existing_special = (
+        extraction.requirements.special_requests or ""
+    ).casefold()
+    for raw_item in re.split(
+        r"\s*,\s*|\s+\band\b\s+|\s*&\s*",
+        category_match.group("items"),
+        flags=re.IGNORECASE,
+    ):
+        item = raw_item.strip(" ,.")
+        if (
+            not item
+            or _activity_is_categorized(item, categories)
+            or item.casefold() in existing_special
+        ):
+            continue
+        detail = f"Requested activity: {item[0].upper()}{item[1:]}"
+        _append_requirement_detail(extraction, detail)
+
+
 def _preserve_extraction_details(extraction: EnquiryExtraction) -> None:
     """Add only deterministic, language-neutral derived details.
 
@@ -468,11 +635,26 @@ def _preserve_extraction_details(extraction: EnquiryExtraction) -> None:
     if extraction.travelers is not None:
         details.append(f"{extraction.travelers} travellers")
 
-    if extraction.adults is not None and extraction.children:
+    if extraction.adults is not None and (extraction.children or (extraction.seniors or 0) > 0):
         ages = [str(child.age) for child in extraction.children if child.age is not None]
-        composition = f"{extraction.adults} adults and {len(extraction.children)} children"
+        if extraction.children:
+            composition = f"{extraction.adults} adults and {len(extraction.children)} children"
+        else:
+            composition = f"{extraction.adults} adults"
         if ages:
             composition += f" (ages {', '.join(ages)})"
+        if (extraction.seniors or 0) > 0:
+            composition += f", and {extraction.seniors} senior"
+            if extraction.seniors != 1:
+                composition += "s"
+        summary = re.sub(
+            r"\b\d+\s+adults?\s+and\s+\d+\s+children?"
+            r"(?:\s*\(ages[^)]*\))?",
+            composition,
+            summary,
+            count=1,
+            flags=re.IGNORECASE,
+        )
         if composition.casefold() not in summary.casefold():
             details.append(composition)
 
@@ -497,15 +679,33 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     _apply_explicit_negative_preferences(message, extraction)
     _preserve_vegetarian_meals(message, extraction)
     _validate_tour_guide_evidence(message, extraction)
+    if (
+        re.search(r"\b(?:tour\s+)?guide\b", message, re.IGNORECASE)
+        and req.tour_guide is None
+        and not re.search(r"\b(?:no|without|don't need|do not need)\s+(?:a\s+)?guide\b", normalized)
+    ):
+        req.special_requests = _append_special_request(
+            req.special_requests or "",
+            "Tour guide requested",
+        )
     _extract_property_preferences(message, extraction)
     _infer_city_sightseeing(message, extraction)
 
     if re.search(r"\bhoneymoon\b", normalized):
         extraction.trip_type = TripType.HONEYMOON.value
-    elif re.search(r"\b(?:family|families)\s+(?:trip|holiday|vacation)\b", normalized):
+    elif re.search(
+        r"\bfamil(?:y|ies)\s+(?:trip|holiday|vacation|outing|members|of)\b"
+        r"|\bwith\s+(?:my\s+|our\s+|the\s+)?famil(?:y|ies)\b",
+        normalized,
+    ):
         extraction.trip_type = TripType.FAMILY.value
         _append_unique(extraction.tags, "family")
-    elif re.search(r"\b(?:business|work)\s+(?:trip|travel)\b", normalized):
+    elif re.search(
+        r"\b(?:business|work|corporate|company|office)\s+"
+        r"(?:team\s+)?(?:trip|travel|outing|retreat)\b"
+        r"|\bteam[- ]building\s+(?:trip|retreat|outing)\b",
+        normalized,
+    ):
         extraction.trip_type = TripType.BUSINESS.value
         _append_unique(extraction.tags, "business")
     elif re.search(r"\badventure\s+(?:trip|holiday|vacation)\b", normalized):
@@ -532,13 +732,37 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
             if has_houseboat
             else PropertyType.HOTEL_AND_RESORT.value
         )
+    elif has_resort and has_houseboat:
+        extraction.property_type = PropertyType.RESORT_AND_HOUSEBOAT.value
+    elif accommodation_type_count > 1:
+        extraction.property_type = PropertyType.OTHER.value
     if accommodation_type_count > 1:
-        req.accommodation = None
-        if has_resort and has_houseboat and not has_hotel:
-            extraction.property_type = PropertyType.RESORT_AND_HOUSEBOAT.value
+        available_choices: list[str] = []
+        has_luxury_qualifier = bool(
+            re.search(r"\b(?:luxury|premium|upscale|high[- ]end)\b", normalized)
+        )
+        if has_resort and not ratings and has_luxury_qualifier:
+            available_choices.append(Accommodation.LUXURY_RESORT.value)
+        if has_houseboat:
+            available_choices.append(Accommodation.HOUSEBOAT.value)
+        if has_homestay:
+            available_choices.append(Accommodation.HOMESTAY.value)
+        if has_villa:
+            available_choices.append(Accommodation.VILLA.value)
+        req.accommodation = (
+            available_choices[0]
+            if has_hotel and not ratings and len(available_choices) == 1
+            else None
+        )
     elif has_hotel:
         req.accommodation = (
-            " or ".join(f"{rating}-Star Hotel" for rating in ratings) if ratings else None
+            " or ".join(f"{rating}-Star Hotel" for rating in ratings)
+            if ratings
+            else (
+                Accommodation.FIVE_STAR_HOTEL.value
+                if re.search(r"\b(?:luxury|premium|upscale|high[- ]end)\b", normalized)
+                else None
+            )
         )
         extraction.property_type = PropertyType.HOTEL.value
     elif has_houseboat:
@@ -547,7 +771,7 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     elif has_resort:
         req.accommodation = (
             Accommodation.LUXURY_RESORT.value
-            if re.search(r"\bluxury\b", normalized)
+            if re.search(r"\b(?:luxury|premium|upscale|high[- ]end)\b", normalized)
             else None
         )
         extraction.property_type = PropertyType.RESORT.value
@@ -589,6 +813,8 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
         re.IGNORECASE,
     ):
         req.transport = Transport.PRIVATE_CAB.value
+    elif re.search(r"\bprivate\s+suv\b", message, re.IGNORECASE):
+        req.transport = Transport.PRIVATE_SUV.value
     elif re.search(r"\bprivate\s+tempo\s+traveller\b", message, re.IGNORECASE) and not re.search(
         r"\b\d+\s*[- ]?\s*seater\b",
         message,
@@ -631,6 +857,20 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
             extraction.duration_nights = extraction.duration_days - 1
 
     special_requests = req.special_requests or ""
+    for pattern, detail in (
+        (r"\briverside\b|\bby\s+the\s+river\b", "Riverside location"),
+        (r"\bconference\s+facilit(?:y|ies)\b|\bmeeting\s+rooms?\b", "Conference facilities"),
+        (
+            r"\bprofessional\s+(?:group\s+)?tour\s+coordinator\b"
+            r"|\bgroup\s+tour\s+coordinator\b|\btrip\s+coordinator\b",
+            "Group tour coordinator",
+        ),
+        (r"\bcustomi[sz]ed\s+activities\b", "Customized activities"),
+    ):
+        if re.search(pattern, message, re.IGNORECASE):
+            special_requests = _append_special_request(special_requests, detail)
+    if re.search(r"\b(?:premium|upscale|high[- ]end)\b", message, re.IGNORECASE):
+        special_requests = _append_special_request(special_requests, "Premium accommodation")
     for activity_pattern, _ in requested_activities:
         special_requests = re.sub(activity_pattern, "", special_requests, flags=re.IGNORECASE)
     special_requests = re.sub(
@@ -703,10 +943,223 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     req.special_requests = _normalize_special_requests(special_requests)
 
 
-def _enforce_accommodation_options(extraction: EnquiryExtraction) -> None:
-    allowed = {option.value for option in Accommodation}
-    if extraction.requirements.accommodation not in allowed:
-        extraction.requirements.accommodation = None
+def _append_requirement_detail(extraction: EnquiryExtraction, detail: str) -> None:
+    current = extraction.requirements.special_requests or ""
+    extraction.requirements.special_requests = _normalize_special_requests(
+        _append_special_request(current, detail)
+    )
+
+
+def _normalize_categorical_fields(message: str, extraction: EnquiryExtraction) -> None:
+    """Keep categorical output within existing options and retain unsupported intent."""
+    req = extraction.requirements
+    normalized = message.casefold()
+    allowed_accommodation = {option.value for option in Accommodation}
+    allowed_transport = {option.value for option in Transport}
+    allowed_meals = {option.value for option in Meal}
+    allowed_activities = {activity.casefold(): activity for activity in KNOWN_ACTIVITIES}
+    allowed_property_types = {option.value for option in PropertyType}
+    allowed_flags = {option.value for option in EnquiryFlag}
+
+    if req.accommodation not in allowed_accommodation:
+        if req.accommodation:
+            if "no accommodation" in req.accommodation.casefold():
+                _append_requirement_detail(extraction, "No accommodation requested")
+            else:
+                _append_requirement_detail(
+                    extraction,
+                    f"Accommodation preference: {req.accommodation}",
+                )
+        req.accommodation = None
+
+    if req.transport not in allowed_transport:
+        if req.transport:
+            invalid_transport = req.transport.casefold()
+            if "no transport" in invalid_transport:
+                _append_requirement_detail(extraction, "No transport requested")
+            elif "airport" in invalid_transport:
+                _append_requirement_detail(extraction, "Airport transfers requested")
+            elif "local" in invalid_transport:
+                _append_requirement_detail(extraction, "Local transportation requested")
+            elif _shared_coach_transport_requested(message):
+                pass
+            elif _generic_private_transport_requested(message):
+                pass
+            elif "private" in invalid_transport and re.search(
+                r"\bprivate\s+transport(?:ation)?\b",
+                normalized,
+            ):
+                _append_requirement_detail(extraction, "Private transportation requested")
+            else:
+                _append_requirement_detail(
+                    extraction,
+                    f"Transportation preference: {req.transport}",
+                )
+        req.transport = None
+
+    if req.transport is None:
+        if re.search(r"\bprivate\b[^.;!?]{0,20}\bsuv\b", normalized):
+            req.transport = Transport.PRIVATE_SUV.value
+        elif re.search(r"\bprivate\s+(?:cab|taxi)\b", normalized):
+            req.transport = Transport.PRIVATE_CAB.value
+        elif re.search(r"\bprivate\s+sedan\b", normalized):
+            req.transport = Transport.PRIVATE_CAB_SEDAN.value
+        elif re.search(r"\bluxury\s+sedan\b", normalized):
+            req.transport = Transport.LUXURY_SEDAN.value
+        elif _tempo_traveller_12_seater_requested(message):
+            req.transport = Transport.TEMPO_TRAVELLER_12.value
+        elif re.search(r"\bprivate\s+tempo\s+travell?er\b", normalized):
+            req.transport = Transport.PRIVATE_TEMPO_TRAVELLER.value
+        elif _shared_coach_transport_requested(message):
+            req.transport = Transport.SHARED_COACH.value
+        elif _generic_private_transport_requested(message):
+            req.transport = Transport.PRIVATE_CAB.value
+
+    if (
+        req.transport == Transport.SHARED_COACH.value
+        and _shared_coach_transport_requested(message)
+    ):
+        _remove_special_request_details(
+            extraction,
+            r"(?:transportation preference:\s*)?shared\s+"
+            r"(?:transport(?:ation)?|coach|bus|shuttle)"
+            r"(?:\s+(?:is\s+)?(?:required|requested))?",
+        )
+
+    if req.transport == Transport.PRIVATE_CAB.value and _generic_private_transport_requested(
+        message
+    ):
+        _remove_special_request_details(
+            extraction,
+            r"(?:transportation preference:\s*)?private\s+transport(?:ation)?"
+            r"(?:\s+(?:is\s+)?(?:required|requested))?"
+            r"(?:\s+for\s+(?:the\s+)?(?:entire\s+)?trip)?",
+        )
+
+    meals: list[str] = []
+    for meal in req.meals:
+        normalized_meal = meal.strip()
+        if normalized_meal in allowed_meals:
+            _append_unique(meals, normalized_meal)
+        elif normalized_meal and normalized_meal.casefold() not in {
+            "no meals required",
+            "vegetarian",
+            "vegetarian meals",
+        }:
+            _append_requirement_detail(extraction, f"Meal preference: {normalized_meal}")
+    req.meals = meals
+    if re.search(r"\bno\s+(?:food|meals?)\b|\bwithout\s+meals?\b", normalized):
+        _append_requirement_detail(extraction, "No meals requested")
+    elif re.search(r"\b(?:all\s+meals|every\s+meal|full\s+board)\b", normalized):
+        _append_unique(meals, Meal.ALL_MEALS.value)
+    else:
+        for pattern, meal in (
+            (r"\bbreakfast\b", Meal.BREAKFAST.value),
+            (r"\blunch\b", Meal.LUNCH.value),
+            (r"\bdinner\b", Meal.DINNER.value),
+        ):
+            is_candlelight_dinner = (
+                meal == Meal.DINNER.value
+                and re.search(r"\bcandle[\s-]?light\s+dinner\b", normalized) is not None
+            )
+            if re.search(pattern, normalized) and not is_candlelight_dinner:
+                _append_unique(meals, meal)
+    req.meals = meals
+
+    activities: list[str] = []
+    sightseeing_stops: list[str] = []
+    for activity in req.activities:
+        normalized_activity = activity.strip()
+        canonical = allowed_activities.get(normalized_activity.casefold())
+        if canonical is None and normalized_activity.casefold().startswith("sightseeing in "):
+            canonical = "Local Sightseeing"
+            sightseeing_stops.append(normalized_activity[len("Sightseeing in ") :].strip())
+        if canonical:
+            _append_unique(activities, canonical)
+        elif normalized_activity:
+            _append_requirement_detail(extraction, f"Requested activity: {normalized_activity}")
+
+    existing_special = (req.special_requests or "").casefold()
+    missing_stops = [
+        stop
+        for stop in sightseeing_stops
+        if not re.search(rf"\b{re.escape(stop.casefold())}\b", existing_special)
+    ]
+    if missing_stops:
+        _append_requirement_detail(
+            extraction,
+            f"Sightseeing in {', '.join(missing_stops)}",
+        )
+
+    if re.search(r"\bsightseeing\b|\b(?:visit|explore)\s+[A-Z]", message):
+        _append_unique(activities, "Local Sightseeing")
+    activity_synonyms = (
+        (r"\bshikara\b", "Shikara Ride"),
+        (r"\bgulmarg\s+gondola\b", "Gulmarg Gondola"),
+        (r"\bhouse\s*boat\s+stay\b", "Houseboat Stay"),
+        (r"\bski(?:ing)?\b", "Skiing"),
+        (r"\btrek(?:king)?\b", "Trekking"),
+        (r"\bparaglid(?:e|ing)\b", "Paragliding"),
+        (r"\b(?:river\s+)?raft(?:ing)?\b", "River Rafting"),
+        (r"\bcamel\s+safari\b", "Camel Safari"),
+        (r"\bscuba\s+div(?:e|ing)\b", "Scuba Diving"),
+    )
+    for pattern, activity in activity_synonyms:
+        if re.search(pattern, normalized):
+            _append_unique(activities, activity)
+    req.activities = activities
+
+    if (
+        req.accommodation
+        in {
+            Accommodation.LUXURY_RESORT.value,
+            Accommodation.FIVE_STAR_HOTEL.value,
+        }
+        and re.search(r"\b(?:luxury|premium|upscale|high[- ]end)\b", normalized)
+    ):
+        _remove_special_request_details(
+            extraction,
+            r"(?:luxury|premium|upscale|high[- ]end)\s+(?:accommodation|resort)"
+            r"(?:\s+(?:requested|preferred))?",
+        )
+
+    if req.tour_guide is not None and req.tour_guide not in TourGuide:
+        req.tour_guide = None
+    if extraction.property_type not in allowed_property_types:
+        extraction.property_type = None
+    extraction.flags = [flag for flag in extraction.flags if flag in allowed_flags]
+    allowed_preferences = {
+        "Travel for Work",
+        "Travel with Pets",
+        "Entire Apartment",
+        "Couple Friendly",
+    }
+    extraction.property_preferences = [
+        preference
+        for preference in extraction.property_preferences
+        if preference in allowed_preferences
+    ]
+
+    supported_tags = {
+        "adventure": r"\badventure\b",
+        "business": r"\b(?:business|corporate|company|office|work|team[- ]building)\b",
+        "family": r"\bfamily\b|\bfamilies\b",
+        "friends": r"\bfriends?\b",
+        "honeymoon": r"\bhoneymoon\b",
+        "luxury": r"\b(?:luxury|premium|upscale|high[- ]end)\b",
+        "peaceful": r"\bpeaceful\b",
+        "romantic": r"\bromantic\b",
+        "mountain": r"\bmountains?\b",
+        "3-star": r"\b3\s*[- ]?\s*star\b",
+        "4-star": r"\b4\s*[- ]?\s*star\b",
+        "5-star": r"\b5\s*[- ]?\s*star\b",
+    }
+    extraction.tags = [
+        tag
+        for tag in extraction.tags
+        if tag.casefold() in supported_tags
+        and re.search(supported_tags[tag.casefold()], normalized)
+    ]
 
 
 def _canonicalize_activities(activities: list[str]) -> list[str]:
@@ -724,6 +1177,12 @@ def _validate_tour_guide_evidence(message: str, extraction: EnquiryExtraction) -
     """Keep only an explicitly supported frontend guide selection."""
     req = extraction.requirements
     normalized = message.casefold()
+    if re.search(
+        r"\b(?:group\s+)?tour\s+coordinator\b|\btrip\s+coordinator\b",
+        normalized,
+    ):
+        req.tour_guide = None
+        return
     mentions_guide = bool(
         re.search(r"\b(?:tour\s+)?guide\b|\bexplore\s+independently\b", normalized)
     )
@@ -741,11 +1200,27 @@ def _validate_tour_guide_evidence(message: str, extraction: EnquiryExtraction) -
     if not mentions_guide and not re.fullmatch(r"\s*optional\s*[.!]?\s*", normalized):
         req.tour_guide = None
         return
-    if re.search(r"\benglish(?:[- ]speaking)?\s+(?:tour\s+)?guide\b", normalized):
+    if re.search(
+        r"\benglish(?:[- ]speaking)?\s+(?:tour\s+)?guide\b"
+        r"|\bguide\s+(?:who\s+)?speaks?\s+english\b",
+        normalized,
+    ):
         req.tour_guide = TourGuide.ENGLISH
-    elif re.search(r"\blocal(?:[- ]language)?\s+(?:tour\s+)?guide\b", normalized):
+    elif re.search(
+        r"\blocal(?:[- ]language)?\s+(?:tour\s+)?guide\b"
+        r"|\blocal\s+lingu(?:al|istic)\s+guide\b",
+        normalized,
+    ):
         req.tour_guide = TourGuide.LOCAL_LANGUAGE
-    elif re.search(r"\bphotography\s+(?:tour\s+)?guide\b", normalized):
+    elif re.search(
+        r"\b(?:mountain|trekking|hiking|high[- ]altitude|wilderness|expedition)"
+        r"\s+(?:tour\s+)?guide\b"
+        r"|\b(?:tour\s+)?guide\b[^.!?]{0,40}"
+        r"\b(?:mountain|trekking|hiking|high[- ]altitude|wilderness|expedition)\b",
+        normalized,
+    ):
+        req.tour_guide = TourGuide.ADVENTURE
+    elif re.search(r"\b(?:photography|photographer)\s+(?:tour\s+)?guide\b", normalized):
         req.tour_guide = TourGuide.PHOTOGRAPHY
     elif re.search(r"\badventure\s+(?:tour\s+)?guide\b", normalized):
         req.tour_guide = TourGuide.ADVENTURE
@@ -845,7 +1320,7 @@ def _infer_city_sightseeing(message: str, extraction: EnquiryExtraction) -> None
 
 _MONEY_TOKEN = (
     r"(?:₹\s*)?"
-    r"(?P<amount>\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?P<amount>\d[\d,]*(?:\.\d+)?)"
     r"\s*(?P<scale>k|thousand|lakh|lac)?"
 )
 
@@ -881,21 +1356,21 @@ def _preserve_vegetarian_meals(message: str, extraction: EnquiryExtraction) -> N
 
 
 def _normalize_trip_type(message: str, extraction: EnquiryExtraction) -> None:
+    normalized = message.casefold()
     family_pattern = (
-        r"\b(?:honeymoon|famil(?:y|ies)|brothers?|sisters?|siblings?|parents?|"
-        r"mother|father|sons?|daughters?|wife|husband|spouse|cousins?|"
-        r"uncles?|aunts?|grandparents?)\b"
+        r"\bfamil(?:y|ies)\s+(?:trip|holiday|vacation|travel|outing|members|of)\b"
+        r"|\bwith\s+(?:my\s+|our\s+|the\s+)?"
+        r"(?:famil(?:y|ies)|brothers?|sisters?|siblings?|parents?|mother|father|"
+        r"sons?|daughters?|wife|husband|spouse|cousins?|uncles?|aunts?|grandparents?)\b"
     )
     solo_pattern = r"\bsolo\b|\balone\b|\bby\s+myself\b"
 
-    if re.search(family_pattern, message, re.IGNORECASE) or extraction.trip_type in {
-        TripType.FAMILY.value,
-        TripType.HONEYMOON.value,
-    }:
+    if re.search(family_pattern, normalized):
         extraction.trip_type = TripType.FAMILY.value
+        _append_unique(extraction.tags, "family")
     elif (
         extraction.travelers == 1
-        or re.search(solo_pattern, message, re.IGNORECASE)
+        or re.search(solo_pattern, normalized)
         or extraction.trip_type == TripType.MYSELF.value
     ):
         extraction.trip_type = TripType.MYSELF.value
@@ -912,7 +1387,8 @@ def _budget_scope_from_message(message: str, travelers: int | None) -> bool | No
 
     if any(
         re.search(
-            r"\bper\s+person\b|\bper\s+travell?er\b|\beach\b",
+            r"\bper\s+(?:person|head|travell?er|member)\b"
+            r"|\beach(?:\s+(?:person|travell?er|member))?\b",
             context,
             re.IGNORECASE,
         )
@@ -942,7 +1418,7 @@ def _apply_budget_scope_fallback(message: str, extraction: EnquiryExtraction) ->
 
     is_per_person = _budget_scope_from_message(message, extraction.travelers)
     budget_was_mentioned = re.search(r"\bbudget\b", message, re.IGNORECASE) is not None
-    if is_per_person is not None or budget_was_mentioned:
+    if is_per_person is not None:
         extraction.budget.is_per_person = is_per_person
     if is_per_person is None and budget_was_mentioned and extraction.description:
         extraction.description = re.sub(
@@ -1052,22 +1528,111 @@ def _apply_budget_fallback(
             extraction.budget.is_per_person = is_per_person
 
 
-def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> None:
-    """Reconcile traveller fields using only explicit composition evidence.
+def _calculate_per_person_budget(extraction: EnquiryExtraction) -> None:
+    budget = extraction.budget
+    if budget is None:
+        return
 
-    A total party size is not evidence that everyone is an adult. Child ages
-    are retained when stated and otherwise represented as age-null children.
-    """
-    number_pattern = r"\d+|one|two|three|four|five|six|seven|eight|nine|ten"
+    budget.per_person_amount = None
+    if (
+        budget.amount is None
+        or budget.is_per_person is None
+        or extraction.travelers is None
+        or extraction.travelers < 1
+    ):
+        return
+
+    amount = Decimal(str(budget.amount))
+    if budget.is_per_person:
+        budget.per_person_amount = float(amount)
+        return
+
+    per_person = (amount / Decimal(extraction.travelers)).quantize(
+        Decimal("0.01"),
+        rounding=ROUND_HALF_UP,
+    )
+    budget.per_person_amount = float(per_person)
+
+
+def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> None:
+    """Reconcile totals and category counts without hiding contradictory evidence."""
+    number_pattern = (
+        r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|couple|pair"
+    )
 
     def number(value: str) -> int:
-        return int(value) if value.isdigit() else _NUMBER_WORDS[value.casefold()]
+        normalized = value.casefold()
+        if normalized.isdigit():
+            return int(normalized)
+        if normalized in {"a", "an"}:
+            return 1
+        if normalized in {"couple", "pair"}:
+            return 2
+        return _NUMBER_WORDS[normalized]
 
-    adult_match = re.search(rf"\b(?P<count>{number_pattern})\s+adults?\b", message, re.IGNORECASE)
-    child_match = re.search(rf"\b(?P<count>{number_pattern})\s+children?\b", message, re.IGNORECASE)
+    adult_match = re.search(
+        rf"\b(?P<count>{number_pattern})\s+adults?\b",
+        message,
+        re.IGNORECASE,
+    )
+    child_match = re.search(
+        rf"\b(?P<count>{number_pattern})\s+(?:children?|kids?)\b",
+        message,
+        re.IGNORECASE,
+    )
+    senior_match = re.search(
+        rf"\b(?P<count>{number_pattern})\s+"
+        r"(?:senior\s+citizens?|seniors?|elderly\s+(?:travellers?|travelers?|people|members))"
+        r"\b(?!(?:\s+(?:citizen\s+)?friendly|[- ]friendly))",
+        message,
+        re.IGNORECASE,
+    )
+    senior_relation_match = re.search(
+        rf"\b(?P<count>{number_pattern})\s+(?:travellers?|travelers?|people|members?)\s+"
+        r"(?:is|are)\s+(?:a\s+)?senior(?:\s+citizen)?\b(?![- ]friendly)"
+        r"|\b(?P<included_count>\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+        r"\s+adults?\s*,?\s+including\s+(?:a\s+)?senior(?:\s+citizen)?\b"
+        r"(?![- ]friendly)",
+        message,
+        re.IGNORECASE,
+    )
+    child_category_mentioned = bool(
+        child_match
+        or re.search(
+            r"\b(?:with|and|including|my|our|the)\s+(?:children?|kids?)\b"
+            r"|\b(?:children?|kids?)\s+(?:aged?|ages?|are\s+(?:travelling|traveling|coming|joining))\b",
+            message,
+            re.IGNORECASE,
+        )
+    )
+    senior_context = re.sub(
+        r"\bsenior(?:\s+citizen)?[- ]friendly\b",
+        "",
+        message,
+        flags=re.IGNORECASE,
+    )
+    senior_category_mentioned = bool(
+        senior_match
+        or senior_relation_match
+        or re.search(
+            r"\b(?:with|and|including|my|our|the)\s+"
+            r"(?:a\s+|an\s+|one\s+|two\s+|three\s+)?"
+            r"(?:senior\s+citizens?|elderly\s+(?:travellers?|travelers?|people|members))\b"
+            r"|\b(?:senior\s+citizens?|elderly\s+(?:travellers?|travelers?|people|members))"
+            r"\s+(?:are|will\s+be|coming|joining|travelling|traveling)\b",
+            senior_context,
+            re.IGNORECASE,
+        )
+    )
     total_match = re.search(
-        rf"\b(?:family|group|party)\s+of\s+(?P<count>{number_pattern})\b"
-        rf"|\b(?P<plain>{number_pattern})\s+(?:people|travellers?|travelers?|guests?|persons?)\b",
+        rf"\b(?:family|group|party|team|company|office\s+team)\s+of\s+"
+        rf"(?P<group_count>{number_pattern})\b"
+        rf"|\b(?P<plain>{number_pattern})\s+(?:people|travellers?|travelers?|"
+        rf"guests?|persons?|employees?|colleagues?|co-workers?|coworkers?|"
+        rf"team\s+members?|family\s+members?)\b"
+        rf"(?!\s+(?:is|are)\s+(?:a\s+)?senior)"
+        rf"|\b(?:we\s+are|there\s+are)\s+(?P<stated>{number_pattern})\s+of\s+us\b"
+        rf"|\b(?:a\s+)?total\s+of\s+(?P<total>{number_pattern})\b",
         message,
         re.IGNORECASE,
     )
@@ -1081,41 +1646,125 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
         extraction.adults = sum(
             detail.type == "adult" for detail in _valid_traveler_details(extraction)
         )
-    elif not re.search(r"\badults?\b", message, re.IGNORECASE):
-        extraction.adults = None
 
     explicit_child_count = number(child_match.group("count")) if child_match else None
     ages_match = re.search(
-        r"\bchildren?\s+(?:aged?|ages?)\s+(?P<ages>\d{1,2}(?:\s*(?:,|and)\s*\d{1,2})*)",
+        r"\b(?:children?|kids?)\s+(?:aged?|ages?)\s+"
+        r"(?P<ages>\d{1,2}(?:\s*(?:,|and)\s*\d{1,2})*)",
         message,
         re.IGNORECASE,
     )
-    ages = [int(age) for age in re.findall(r"\d{1,2}", ages_match.group("ages"))] if ages_match else []
+    ages = (
+        [
+            int(age)
+            for age in re.findall(r"\d{1,2}", ages_match.group("ages"))
+            if int(age) <= 17
+        ]
+        if ages_match
+        else []
+    )
     if explicit_child_count is not None or ages:
         child_count = explicit_child_count if explicit_child_count is not None else len(ages)
         extraction.children = [Child(age=age) for age in ages[:child_count]]
         extraction.children.extend(Child(age=None) for _ in range(child_count - len(ages)))
+    elif child_category_mentioned and not extraction.children:
+        extraction.children = []
+
+    if (
+        extraction.travelers is not None
+        and len(_valid_traveler_details(extraction)) == extraction.travelers
+    ):
+        details = _valid_traveler_details(extraction)
+        if not extraction.children:
+            extraction.children = [
+                Child(age=None) for detail in details if detail.type == "child"
+            ]
+        if extraction.seniors is None:
+            extraction.seniors = sum(detail.type == "senior" for detail in details)
+        if extraction.adults is None and not adult_match:
+            extraction.adults = sum(detail.type == "adult" for detail in details)
+
+    if senior_relation_match:
+        extraction.seniors = number(
+            senior_relation_match.group("count")
+            or senior_relation_match.group("included_count")
+        )
+        if adult_match:
+            extraction.adults = max(
+                number(adult_match.group("count")) - extraction.seniors,
+                0,
+            )
+    elif senior_match:
+        extraction.seniors = number(senior_match.group("count"))
+    elif extraction.seniors is None and not senior_category_mentioned:
+        extraction.seniors = 0
 
     explicit_total = None
     if total_match:
-        explicit_total = number(total_match.group("count") or total_match.group("plain"))
+        explicit_total = number(
+            total_match.group("group_count")
+            or total_match.group("plain")
+            or total_match.group("stated")
+            or total_match.group("total")
+        )
 
-    composition_total = None
-    if extraction.adults is not None and (explicit_child_count is not None or ages):
-        composition_total = extraction.adults + len(extraction.children)
+    children_known = bool(
+        explicit_child_count is not None
+        or ages
+        or extraction.children
+        or not child_category_mentioned
+    )
+    seniors_known = extraction.seniors is not None or not senior_category_mentioned
+    if extraction.seniors is None and seniors_known:
+        extraction.seniors = 0
 
-    if composition_total is not None:
-        extraction.travelers = composition_total
-        if explicit_total is not None and explicit_total != composition_total:
-            _append_unique(extraction.flags, EnquiryFlag.TRAVELLER_COUNT_REVIEW.value)
-    elif explicit_total is not None:
+    if explicit_total is not None:
         extraction.travelers = explicit_total
-    elif extraction.travelers is None and _is_first_person_solo_request(message):
+
+    if extraction.travelers is not None:
+        if (
+            extraction.adults is None
+            and children_known
+            and seniors_known
+            and (child_category_mentioned or senior_category_mentioned)
+        ):
+            extraction.adults = max(
+                extraction.travelers - len(extraction.children) - (extraction.seniors or 0),
+                0,
+            )
+        elif (
+            extraction.adults is None
+            and not child_category_mentioned
+            and not senior_category_mentioned
+            and not extraction.children
+        ):
+            extraction.adults = extraction.travelers
+    elif extraction.adults is not None or extraction.children or (extraction.seniors or 0):
+        if children_known and seniors_known:
+            if extraction.adults is None:
+                extraction.adults = 0
+            extraction.travelers = (
+                (extraction.adults or 0)
+                + len(extraction.children)
+                + (extraction.seniors or 0)
+            )
+    elif _is_first_person_solo_request(message):
         details = _valid_traveler_details(extraction)
         if len(details) <= 1:
             extraction.travelers = 1
-            if len(details) == 1 and details[0].type == "adult":
-                extraction.adults = 1
+            extraction.adults = 1
+            extraction.seniors = 0
+
+    composition_known = children_known and seniors_known and extraction.adults is not None
+    if composition_known and extraction.travelers is not None:
+        composition_total = (
+            extraction.adults
+            + len(extraction.children)
+            + (extraction.seniors or 0)
+        )
+        if composition_total != extraction.travelers:
+            _append_unique(extraction.flags, EnquiryFlag.TRAVELLER_COUNT_REVIEW.value)
+            extraction.travelers = composition_total
 
 
 def _is_first_person_solo_request(message: str) -> bool:
@@ -1157,19 +1806,24 @@ def _valid_traveler_details(extraction: EnquiryExtraction) -> list[TravelerDetai
 
 def _expected_traveler_composition(
     extraction: EnquiryExtraction,
-) -> tuple[int | None, int | None]:
-    """Return expected adult/child name counts when the enquiry states them."""
+) -> tuple[int | None, int | None, int | None]:
+    """Return expected adult/child/senior counts when the enquiry states them."""
     total = extraction.travelers
     adults = extraction.adults
     children = len(extraction.children) if extraction.children else None
+    seniors = extraction.seniors
 
     if total is not None:
-        if adults is not None and children is None:
-            children = max(total - adults, 0)
-        elif children is not None and adults is None:
-            adults = max(total - children, 0)
+        if adults is None and children is not None and seniors is not None:
+            adults = max(total - children - seniors, 0)
+        elif adults is None and children is None and seniors == 0:
+            adults = total
+        if children is None and adults is not None and seniors is not None:
+            children = max(total - adults - seniors, 0)
+        if seniors is None and adults is not None and children is not None:
+            seniors = max(total - adults - children, 0)
 
-    return adults, children
+    return adults, children, seniors
 
 
 def _traveler_names_complete(extraction: EnquiryExtraction) -> bool:
@@ -1180,12 +1834,20 @@ def _traveler_names_complete(extraction: EnquiryExtraction) -> bool:
     if len(details) != extraction.travelers:
         return False
 
-    expected_adults, expected_children = _expected_traveler_composition(extraction)
+    if EnquiryFlag.TRAVELLER_COUNT_REVIEW.value in extraction.flags:
+        return False
+
+    expected_adults, expected_children, expected_seniors = _expected_traveler_composition(
+        extraction
+    )
     actual_adults = sum(detail.type == "adult" for detail in details)
     if expected_adults is not None and actual_adults != expected_adults:
         return False
     actual_children = sum(detail.type == "child" for detail in details)
     if expected_children is not None and actual_children != expected_children:
+        return False
+    actual_seniors = sum(detail.type == "senior" for detail in details)
+    if expected_seniors is not None and actual_seniors != expected_seniors:
         return False
     return True
 
@@ -1209,6 +1871,13 @@ def _traveler_names_question(extraction: EnquiryExtraction | None) -> str:
     if extraction is None or extraction.travelers is None:
         return "Please provide the total number of travellers and each traveller's name."
 
+    if EnquiryFlag.TRAVELLER_COUNT_REVIEW.value in extraction.flags:
+        return (
+            "The traveller total and category counts do not match. Please confirm the "
+            "total number of travellers, the adult, child, and senior counts, and each "
+            "traveller's name."
+        )
+
     details = _valid_traveler_details(extraction)
     if len(details) > extraction.travelers:
         return (
@@ -1219,25 +1888,40 @@ def _traveler_names_question(extraction: EnquiryExtraction | None) -> str:
     if extraction.travelers == 1 and not details:
         return "Please provide your name."
 
-    expected_adults, expected_children = _expected_traveler_composition(extraction)
+    expected_adults, expected_children, expected_seniors = _expected_traveler_composition(
+        extraction
+    )
+    if len(details) == extraction.travelers and not _traveler_names_complete(extraction):
+        return "Please confirm each traveller's adult, child, or senior category."
+
     actual_adults = sum(detail.type == "adult" for detail in details)
     actual_children = sum(detail.type == "child" for detail in details)
+    actual_seniors = sum(detail.type == "senior" for detail in details)
     missing_groups: list[tuple[int, str]] = []
     if expected_adults is not None and actual_adults < expected_adults:
         missing_groups.append((expected_adults - actual_adults, "adult"))
     if expected_children is not None and actual_children < expected_children:
         missing_groups.append((expected_children - actual_children, "child"))
+    if expected_seniors is not None and actual_seniors < expected_seniors:
+        missing_groups.append((expected_seniors - actual_seniors, "senior"))
 
     if missing_groups:
         descriptions = []
         for count, kind in missing_groups:
             if count == 1:
-                noun = "adult" if kind == "adult" else "child"
+                noun = {"adult": "adult", "child": "child", "senior": "senior"}[kind]
                 descriptions.append(f"the name of the remaining {noun}")
             else:
-                plural = "adults" if kind == "adult" else "children"
+                plural = {
+                    "adult": "adults",
+                    "child": "children",
+                    "senior": "seniors",
+                }[kind]
                 descriptions.append(f"the names of the {_count_word(count)} {plural}")
         return f"Please provide {' and '.join(descriptions)}."
+
+    if not _traveler_names_complete(extraction):
+        return "Please confirm each traveller's adult, child, or senior category."
 
     if not details:
         other_travelers = extraction.travelers - 1
@@ -1288,7 +1972,15 @@ def detect_missing_fields(extraction: EnquiryExtraction) -> list[str]:
     if _field_needs_confirmation(FIELD_TOUR_GUIDE, req.tour_guide):
         missing.append(FIELD_TOUR_GUIDE)
 
-    if not req.activities:
+    has_preserved_activity = bool(
+        req.special_requests
+        and re.search(
+            r"\brequested activity:|\bcustomi[sz]ed activities\b",
+            req.special_requests,
+            re.IGNORECASE,
+        )
+    )
+    if not req.activities and not has_preserved_activity:
         missing.append(FIELD_ACTIVITIES)
 
     if _field_needs_confirmation(FIELD_SPECIAL_INSTRUCTIONS, req.special_requests):
@@ -1332,6 +2024,27 @@ def generate_clarifying_questions(
             )
             continue
         value = _required_field_value(extraction, field) if extraction else None
+        if (
+            field == FIELD_TOUR_GUIDE
+            and extraction is not None
+            and extraction.requirements.special_requests
+            and re.search(
+                r"\bgroup tour coordinator\b|\btrip coordinator\b",
+                extraction.requirements.special_requests,
+                re.IGNORECASE,
+            )
+        ):
+            questions.append(
+                ClarificationQuestion(
+                    field=field,
+                    question=(
+                        "You requested a group tour coordinator. Do you also need a "
+                        "tour guide? If yes, choose English Speaking Guide, Local "
+                        "Language Guide, Photography Guide, Adventure Guide, or Optional."
+                    ),
+                )
+            )
+            continue
         template = (
             _NEGATIVE_CONFIRMATION_TEMPLATES.get(field)
             if extraction is not None and not _field_is_absent(value)
@@ -1469,7 +2182,7 @@ def understand(
             date.today().strftime("%d/%m/%Y"),
         ),
         temperature=0.0,
-    )
+    ).model_copy(deep=True)
 
     _apply_date_guard(message, extraction)
     _apply_flexibility_window(message, extraction)
@@ -1481,9 +2194,12 @@ def understand(
         extraction = _merge_with_previous(previous_extraction, extraction)
         _apply_traveler_consistency(message, extraction)
         _preserve_extraction_details(extraction)
-    _enforce_accommodation_options(extraction)
     _apply_budget_scope_fallback(message, extraction)
+    _calculate_per_person_budget(extraction)
     _normalize_trip_type(message, extraction)
+    _normalize_categorical_fields(message, extraction)
+    _preserve_transport_specifications(message, extraction)
+    _preserve_unmapped_activity_details(extraction)
 
     # Always use a deterministic title instead of trusting inconsistent
     # free-form LLM title generation.

@@ -70,6 +70,7 @@ def test_budget_defaults():
     assert b.amount is None
     assert b.currency is None
     assert b.is_per_person is None
+    assert b.per_person_amount is None
 
 
 def test_budget_amount_non_negative():
@@ -136,6 +137,10 @@ def test_traveler_detail_requires_a_name_and_supported_type():
         TravelerDetail(name="Rahul", type="guest")
 
 
+def test_traveler_detail_supports_senior_classification():
+    assert TravelerDetail(name="Asha", type="senior").type == "senior"
+
+
 # ---------------------------------------------------------------------------
 # EnquiryExtraction
 # ---------------------------------------------------------------------------
@@ -148,6 +153,7 @@ def test_extraction_all_defaults():
     assert e.duration_days is None
     assert e.travelers is None
     assert e.children == []
+    assert e.seniors is None
     assert e.budget is None
     assert e.property_preferences == []
     assert e.flags == []

@@ -35,13 +35,14 @@ class EnquiryBudget(BaseModel):
     """Mirrors the DTO's numeric ``budget`` plus a currency.
 
     The live form labels budget as per-person; the DTO stores a single
-    number. We extract the raw amount and a per-person flag so the
-    frontend can compute either.
+    number. Keep the original amount and expose its deterministic
+    per-person equivalent separately.
     """
 
     amount: float | None = Field(default=None, ge=0)
     currency: str | None = None  # ISO 4217 (e.g. "INR")
     is_per_person: bool | None = None
+    per_person_amount: float | None = Field(default=None, ge=0)
 
 
 class Child(BaseModel):
@@ -54,7 +55,7 @@ class TravelerDetail(BaseModel):
     """A named traveller, parallel to the existing child age representation."""
 
     name: str = Field(..., min_length=1)
-    type: Literal["adult", "child"]
+    type: Literal["adult", "child", "senior"]
 
     @field_validator("name")
     @classmethod
@@ -117,6 +118,7 @@ class EnquiryExtraction(BaseModel):
     travelers: int | None = Field(default=None, ge=1, le=50)
     adults: int | None = Field(default=None, ge=0, le=50)  # BRD
     children: list[Child] = Field(default_factory=list)  # BRD
+    seniors: int | None = Field(default=None, ge=0, le=50)
     traveler_details: list[TravelerDetail] = Field(default_factory=list, max_length=50)
 
     # Money
