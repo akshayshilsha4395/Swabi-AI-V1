@@ -1304,6 +1304,28 @@ def test_solo_traveler_without_name_is_asked_for_their_name(patch_gateway, mock_
     assert question.question == "Please provide your name."
 
 
+def test_unnumbered_family_trip_does_not_infer_solo_from_one_name(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=1,
+        adults=1,
+        seniors=0,
+        traveler_details=[TravelerDetail(name="Rahul Sharma", type="adult")],
+    )
+
+    result = svc.understand("Family vacation to Goa with Rahul Sharma.")
+    question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
+
+    assert result.extraction.travelers is None
+    assert result.extraction.adults is None
+    assert result.extraction.trip_type == "family"
+    assert question.question == (
+        "Please provide the total number of travellers and each traveller's name."
+    )
+
+
 def test_named_solo_traveler_is_not_asked_for_any_traveler_names(patch_gateway, mock_gateway):
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
         travelers=1,

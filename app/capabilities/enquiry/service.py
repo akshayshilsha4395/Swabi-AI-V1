@@ -1359,9 +1359,10 @@ def _normalize_trip_type(message: str, extraction: EnquiryExtraction) -> None:
     normalized = message.casefold()
     family_pattern = (
         r"\bfamil(?:y|ies)\s+(?:trip|holiday|vacation|travel|outing|members|of)\b"
-        r"|\bwith\s+(?:my\s+|our\s+|the\s+)?"
+        r"|\bwith\s+(?:(?:my|our|the)\s+)?"
         r"(?:famil(?:y|ies)|brothers?|sisters?|siblings?|parents?|mother|father|"
-        r"sons?|daughters?|wife|husband|spouse|cousins?|uncles?|aunts?|grandparents?)\b"
+        r"sons?|daughters?|wife|husband|spouse|cousins?|uncles?|aunts?|grandparents?)"
+        r"(?![- ]friendly)\b"
     )
     solo_pattern = r"\bsolo\b|\balone\b|\bby\s+myself\b"
 
@@ -1708,6 +1709,20 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
             or total_match.group("total")
         )
 
+    group_count_unknown = (
+        explicit_total is None
+        and extraction.travelers == 1
+        and _has_group_travel_cue(message)
+        and not re.search(r"\b(?:solo|alone|by myself)\b", message, re.IGNORECASE)
+        and adult_match is None
+        and explicit_child_count is None
+        and not ages
+        and not senior_match
+        and not senior_relation_match
+        and not child_category_mentioned
+        and not senior_category_mentioned
+    )
+
     children_known = bool(
         explicit_child_count is not None
         or ages
@@ -1766,6 +1781,12 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
             _append_unique(extraction.flags, EnquiryFlag.TRAVELLER_COUNT_REVIEW.value)
             extraction.travelers = composition_total
 
+    if group_count_unknown:
+        extraction.travelers = None
+        extraction.adults = None
+        extraction.children = []
+        extraction.seniors = None
+
 
 def _is_first_person_solo_request(message: str) -> bool:
     if re.search(r"\b(?:solo|alone|by myself)\b", message, re.IGNORECASE):
@@ -1797,6 +1818,24 @@ def _is_first_person_solo_request(message: str) -> bool:
         re.IGNORECASE,
     )
     return group_context is None
+
+
+def _has_group_travel_cue(message: str) -> bool:
+    group_terms = (
+        r"(?:famil(?:y|ies)|group|party|friends?|couple|others?|"
+        r"brothers?|sisters?|siblings?|parents?|mother|father|sons?|"
+        r"daughters?|wife|husband|spouse|cousins?|uncles?|aunts?|grandparents?)"
+    )
+    return bool(
+        re.search(
+            rf"\b{group_terms}\s+(?:trip|holiday|vacation|travel|outing|tour)\b"
+            rf"|\bwith\s+(?:(?:my|our|the)\s+)?{group_terms}(?![- ]friendly)\b"
+            r"|\b(?:we|they)\s+(?:are\s+)?"
+            r"(?:travelling|traveling|going|visiting)\b",
+            message,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _valid_traveler_details(extraction: EnquiryExtraction) -> list[TravelerDetail]:
