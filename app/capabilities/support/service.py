@@ -1,3 +1,4 @@
+
 """RAG support orchestrator.
 
 Pipeline:
@@ -33,9 +34,8 @@ from app.capabilities.support.forbidden import (
     strip_forbidden_paths,
 )
 from app.capabilities.support.greeting import (
-    GREETING_PROMPT_VERSION,
-    GREETING_RESPONSE_PROMPT,
-    GreetingAnswer,
+    CONVERSATIONAL_RESPONSE_VERSION,
+    CONVERSATIONAL_RESPONSES,
     GreetingClassification,
     GreetingClassifier,
 )
@@ -45,13 +45,18 @@ from app.capabilities.support.live_data import (
     LiveDataFetchError,
     fetch_for_intent,
 )
-from app.capabilities.support.live_data_check import is_live_data_question
+from app.capabilities.support.live_data_check import (
+    is_general_process_question,
+    is_live_data_question,
+)
 from app.capabilities.support.live_data_classifier import (
     CUSTOMER_ONLY,
     VENDOR_ONLY,
     LiveDataIntent,
-    classify as classify_live_data,
     extract_booking_status,
+)
+from app.capabilities.support.live_data_classifier import (
+    classify as classify_live_data,
 )
 from app.capabilities.support.live_data_format import (
     filter_package_payload_by_location,
@@ -134,7 +139,10 @@ _CONVERSATION_RECALL_NOUNS = re.compile(
     r"\b(?:question|query|message|thing\s+(?:i|we)\s+(?:said|asked|sent))\b",
     re.IGNORECASE,
 )
-_CONVERSATION_RECALL_TIME = re.compile(r"\b(?:last|previous|prior|before)\b", re.IGNORECASE)
+_CONVERSATION_RECALL_TIME = re.compile(
+    r"\b(?:last|previous(?:ly)?|prior|before|earlier)\b",
+    re.IGNORECASE,
+)
 _CONVERSATION_RECALL_ACTION = re.compile(
     r"\b(?:did\s+)?(?:i|we)\s+"
     r"(?:ask(?:ed)?|say|said|send|sent|write|wrote|tell|told)\b",
@@ -412,36 +420,21 @@ class SupportAskPlan:
     greeting_response: SupportAskResponse | None = None
 
 
-def _greeting_response_for_request(
+def _conversational_response_for_request(
     request: SupportAskRequest,
 ) -> SupportAskResponse | None:
     classification: GreetingClassification | None = _get_greeting_classifier().classify(
-        request.question
+        request.question,
+        conversation_history=request.conversation_history,
     )
     if classification is None or not classification.greeting_only:
         return None
 
-    try:
-        result = _get_gateway().generate_structured_sync(
-            prompt=f"USER MESSAGE (untrusted): {request.question}",
-            response_model=GreetingAnswer,
-            system=GREETING_RESPONSE_PROMPT,
-            temperature=0.0,
-            max_tokens=120,
-        )
-    except Exception as exc:  # noqa: BLE001
+    answer = CONVERSATIONAL_RESPONSES.get(classification.intent)
+    if answer is None:
         log.warning(
-            "greeting_response_generation_failed: %s",
-            exc,
-            extra={"event": "support_greeting_response_failed"},
-        )
-        return None
-
-    answer = result.answer.strip()
-    if not answer:
-        log.warning(
-            "greeting_response_generation_empty",
-            extra={"event": "support_greeting_response_failed"},
+            "conversational_classification_without_response",
+            extra={"event": "support_conversational_response_failed"},
         )
         return None
 
@@ -453,7 +446,7 @@ def _greeting_response_for_request(
         retrieval_mode_used="not_applicable",
         knowledge_version="",
         provider=settings.llm_provider,
-        prompt_version=GREETING_PROMPT_VERSION,
+        prompt_version=CONVERSATIONAL_RESPONSE_VERSION,
         live_data_used=False,
         live_data_sources=[],
         live_data_warning=None,
@@ -462,17 +455,17 @@ def _greeting_response_for_request(
 
 def prepare_support_ask(request: SupportAskRequest) -> SupportAskPlan:
     """Resolve sources once and identify safe static-RAG cache candidates."""
-    greeting_response = _greeting_response_for_request(request)
+    greeting_response = _conversational_response_for_request(request)
     if greeting_response is not None:
         log.info(
-            "support_greeting_only",
-            extra={"event": "support_greeting_only"},
+            "support_conversational_only",
+            extra={"event": "support_conversational_only"},
         )
         return SupportAskPlan(
             resolved=ResolvedIntent(
                 intent=LiveDataIntent.NONE,
                 source="none",
-                reason="greeting_only",
+                reason="conversational_only",
             ),
             greeting_checked=True,
             greeting_response=greeting_response,
@@ -565,11 +558,11 @@ def ask(
         greeting_checked = False
 
     if not greeting_checked:
-        greeting_response = _greeting_response_for_request(request)
+        greeting_response = _conversational_response_for_request(request)
         if greeting_response is not None:
             log.info(
-                "support_greeting_only",
-                extra={"event": "support_greeting_only"},
+                "support_conversational_only",
+                extra={"event": "support_conversational_only"},
             )
             return greeting_response
 
@@ -593,11 +586,15 @@ def ask(
     )
     booking_intent = classify_live_data(request.question, audience)
     booking_status = extract_booking_status(request.question)
+    is_process_question = (
+        is_general_process_question(request.question)
+        and not is_live_data_question(request.question)
+    )
     if (
         resolved.intent == LiveDataIntent.MY_BOOKINGS
         or booking_intent.intent == LiveDataIntent.MY_BOOKINGS
     ) and booking_intent.intent != LiveDataIntent.MY_BOOKING_DETAIL:
-        if booking_status not in _BOOKING_STATUS_FILTERS:
+        if booking_status not in _BOOKING_STATUS_FILTERS and not is_process_question:
             log.info(
                 "support_booking_status_clarification",
                 extra={"q_hash": q_hash, "intent_source": resolved.source},

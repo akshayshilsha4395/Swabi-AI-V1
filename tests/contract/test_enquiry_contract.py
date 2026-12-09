@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.capabilities.enquiry.schemas import (
+    EnquiryBudget,
     EnquiryExtraction,
     EnquiryUnderstandResponse,
 )
@@ -125,6 +126,7 @@ def test_extraction_fields_locked():
         "travelers",
         "adults",
         "children",
+        "seniors",
         "traveler_details",
         "budget",
         "budget_range_min",
@@ -165,6 +167,28 @@ def test_requirements_fields_locked():
         f"Extra: {set(requirements) - expected}. "
         f"Missing: {expected - set(requirements)}."
     )
+
+
+def test_budget_response_fields_include_deterministic_per_person_amount():
+    response = EnquiryUnderstandResponse(
+        extraction=EnquiryExtraction(
+            budget=EnquiryBudget(
+                amount=350000,
+                currency="INR",
+                is_per_person=False,
+                per_person_amount=87500,
+            )
+        ),
+        completeness=0.0,
+    )
+    budget = response.model_dump(mode="json")["extraction"]["budget"]
+
+    assert set(budget) == {
+        "amount",
+        "currency",
+        "is_per_person",
+        "per_person_amount",
+    }
 
 
 # ---------------------------------------------------------------------------

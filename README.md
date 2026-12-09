@@ -225,34 +225,41 @@ Only `message` is required. Length: 1–4000 chars.
     "travelers": 3,
     "adults": 3,
     "children": [],
-    "budget": {"amount": 90000.0, "currency": "INR", "is_per_person": false},
+    "seniors": 0,
+    "traveler_details": [],
+    "budget": {
+      "amount": 90000.0,
+      "currency": "INR",
+      "is_per_person": false,
+      "per_person_amount": 30000.0
+    },
     "budget_range_min": null,
     "budget_range_max": null,
     "requirements": {
       "accommodation": null,
       "meals": [],
-      "transport": "Private Transportation",
-      "activities": ["Sightseeing in Jaipur", "Sightseeing in Jodhpur", "Sightseeing in Udaipur"],
+      "transport": "Private Cab",
+      "activities": ["Local Sightseeing"],
       "tour_guide": null,
-      "special_requests": null
+      "special_requests": "Sightseeing in Jaipur, Jodhpur and Udaipur"
     },
     "rooms": null,
     "property_type": null,
     "property_preferences": [],
-    "trip_type": null,
+    "trip_type": "others",
     "flags": [],
     "tags": []
   },
-  "missing_fields": ["accommodation", "meals", "tour_guide", "special_requests"],
+  "missing_fields": ["accommodation", "meals", "tour_guide", "traveler_names"],
   "clarifying_questions": [
-    {"field": "accommodation", "question": "What type of accommodation would you prefer: budget hotel, 3-star, 4-star, luxury hotel, resort, or homestay?"},
-    {"field": "meals", "question": "What meal arrangement would you prefer: breakfast only, breakfast and dinner, all meals, or no meals?"},
-    {"field": "tour_guide", "question": "Would you like a professional tour guide, a local guide, or would you prefer to explore independently?"},
-    {"field": "special_requests", "question": "Do you have any special requirements or travel instructions, or should we proceed without any special requests?"}
+    {"field": "accommodation", "question": "Please choose an accommodation option: 3-Star Hotel, 4-Star Hotel, 5-Star Hotel, Luxury Resort, Houseboat, Homestay, or Villa."},
+    {"field": "meals", "question": "Which meal option would you prefer: Breakfast, Lunch, Dinner, or All Meals?"},
+    {"field": "tour_guide", "question": "Which type of tour guide would you prefer: English Speaking Guide, Local Language Guide, Photography Guide, Adventure Guide, or Optional?"},
+    {"field": "traveler_names", "question": "Please provide the names of the three adults."}
   ],
-  "completeness": 0.5556,
+  "completeness": 0.6,
   "provider": "groq",
-  "prompt_version": "enquiry_37956fc3",
+  "prompt_version": "enquiry_980720a7",
   "request_id": "gr_..."
 }
 ```
@@ -262,17 +269,17 @@ The public response contract is locked by
 
 ### Required-answer detection and follow-ups
 
-Completeness is calculated only from these nine required answers:
-destination, travel start date, travel end date, accommodation, transport,
-meals, tour guide, activities, and special requests. It is
-`completed_required_fields / 9`, rounded to four decimal places. Budget,
+Completeness is calculated from ten required answers: destination, travel start
+date, travel end date, accommodation, transport, meals, tour guide, activities,
+special requests, and names for every traveller. It is
+`completed_required_fields / 10`, rounded to four decimal places. Budget,
 traveller count, duration, rooms, and flexibility do not affect this score.
 
-An explicit negative is preserved in the extraction, then receives one
-confirmation question before the field is complete: for example, `no meals`,
-`no guide`, or `no special requests` remains pending until confirmed. A named city in
-an explicitly stated itinerary becomes generic city sightseeing (for example,
-`Sightseeing in Jaipur`); the service never invents individual attractions.
+Unsupported negative or preference wording is preserved in `special_requests`
+without creating categorical values. A no-guide preference maps to the
+existing `Optional` choice; meal timing still needs a supported meal option.
+An explicitly named itinerary maps to the existing `Local Sightseeing`
+activity, while the named stops remain in free text or the description.
 
 For a follow-up, send the preceding response's `extraction` object as
 `previous_extraction` along with the new message. Newly supplied values update
@@ -342,7 +349,7 @@ The extraction schema is a **superset** of three sources:
 - the Swabi BRD `CUST-ENQ-*` fields (for future UI additions)
 
 Fields the UI does not currently render (`rooms`, `property_type`,
-`trip_type`, `flags`, `adults`, `children[]`) are populated when the
+`trip_type`, `flags`, `adults`, `children[]`, `seniors`) are populated when the
 user mentions them and are dormant otherwise.
 
 ### Date resolution rules
@@ -362,31 +369,49 @@ user mentions them and are dormant otherwise.
   
 ### Canonical activities
 
-The ten known activities are matched by name:
+The ten existing activity options are the only values returned in the
+categorical `activities` field:
 
 ```
 Shikara Ride, Gulmarg Gondola, Houseboat Stay, Skiing, Trekking,
 Paragliding, Local Sightseeing, River Rafting, Camel Safari, Scuba Diving
 ```
 
-Custom activities are returned as free strings (e.g. "Fly fishing").
+Other requested experiences are preserved in `special_requests`; they are not
+returned as invented activity options. When a supported activity list is
+present in the description, unsupported items are retained in
+`special_requests` rather than left only in the summary.
 
 ### Enum values
 
 - **`accommodation`** (single string): `3-Star Hotel`, `4-Star Hotel`,
   `5-Star Hotel`, `Luxury Resort`, `Houseboat`, `Homestay`, `Villa`
-- **`transport`** (single string): `Private Cab (Sedan)`, `Private SUV`,
-  `Tempo Traveller (12-Seater)`, `Luxury Sedan`, `Shared Coach`
+  An unrated hotel explicitly described as luxury/premium maps to `5-Star
+  Hotel`; this mapping does not apply to other stay types. A combined luxury
+  hotels-and-resorts request maps to `Luxury Resort`; `property_type` retains
+  `hotel+resort`. An unrated hotel paired with exactly one homestay, houseboat,
+  or villa uses that explicitly named option.
+- **`transport`** (single string): `Private Cab`, `Private Cab (Sedan)`,
+  `Private Tempo Traveller`, `Private SUV`, `Tempo Traveller (12-Seater)`,
+  `Luxury Sedan`, `Shared Coach`. Generic private transportation maps to
+  `Private Cab` and generic shared transportation to `Shared Coach`; explicit
+  vehicle and seating details take precedence when stated. Drivetrain details
+  such as 4x4 are preserved in `special_requests`.
 - **`meals`** (list): `Breakfast`, `Lunch`, `Dinner`, `All Meals`
-- **`tour_guide`** (single string): `Yes`, `No`, `English Speaking Guide`,
+- **`tour_guide`** (single string): `English Speaking Guide`,
   `Local Language Guide`, `Photography Guide`, `Adventure Guide`, `Optional`.
-  A guide type or language is emitted only when the traveller states it.
+  A guide type or language is emitted only when the traveller states it. A
+  group tour coordinator is kept as a special request; if no guide type is
+  stated, the service asks whether a separate guide is also needed.
 - **`property_type`** (single string, BRD field): `villa`, `apartment`,
-  `hotel`, `homestay`, `resort`, `guesthouse`, `other`
+  `hotel`, `homestay`, `resort`, `houseboat`, `resort+houseboat`,
+  `hotel+resort`, `hotel+resort+houseboat`, `guesthouse`, `other`
 - **`property_preferences`** (optional list): `Travel for Work`, `Travel with
   Pets`, `Entire Apartment`, `Couple Friendly`. These are populated only from
   explicit user wording and never affect missing fields or completeness.
-- **`trip_type`** (single string, BRD field): `myself`, `family`, `others`
+- **`trip_type`** (single string, BRD field): `myself`, `family`, `others`.
+  Corporate, friends, honeymoon, romantic, and adventure travel map to
+  `others`; the existing enum values remain unchanged.
 - **`flags`** (list, BRD field): `work`, `pets`, `couple_friendly`,
   `entire_apartment`, `activity_destination_review`,
   `traveller_count_review`
@@ -395,20 +420,20 @@ Custom activities are returned as free strings (e.g. "Fly fishing").
 
 Missing fields are calculated deterministically.
 
-The nine required fields are `destination`, `travel_date`,
+The ten required fields are `destination`, `travel_date`,
 `travel_date_end`, `accommodation`, `transport`, `meals`, `tour_guide`,
-`activities`, and `special_requests`. Every missing required field receives
-one clarifying question. Budget, travellers, duration, rooms, flexibility, and
-description remain optional extraction data.
+`activities`, `special_requests`, and `traveler_names`. Every missing required
+field receives one clarifying question. Budget, travellers, duration, rooms,
+flexibility, and description remain optional extraction data.
 
 `completeness` measures required-field coverage, not extraction accuracy. It
-is `completed_required_fields / 9`; a value of `1.0` means all nine required
+is `completed_required_fields / 10`; a value of `1.0` means all ten required
 answers are present.
 
-Traveller totals are reconciled only from explicit group, adult, and child
-counts. A total such as "4 people" does not imply four adults; unstated child
-ages remain null. When explicit totals conflict, the service preserves the
-stated composition and sets `traveller_count_review`.
+Traveller totals are reconciled from explicit group, adult, child, and senior
+counts. When no child or senior category is stated, identified travellers are
+classified as adults. Child ages remain null when unstated. Conflicting totals
+are flagged for confirmation with `traveller_count_review`.
 
 Potentially incompatible activity/destination pairs are retained exactly as
 requested and marked with `activity_destination_review` for downstream review.

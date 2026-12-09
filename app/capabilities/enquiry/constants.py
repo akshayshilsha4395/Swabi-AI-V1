@@ -54,8 +54,8 @@ class TourGuide(StrEnum):
     OPTIONAL = "Optional"
 
 
-# Known activities from the UI's activity picker. Custom activities
-# (free strings) are returned alongside these.
+# Known activities from the UI's activity picker. Other experiences are
+# preserved in special_requests rather than returned as new activity values.
 KNOWN_ACTIVITIES: tuple[str, ...] = (
     "Shikara Ride",
     "Gulmarg Gondola",

@@ -1,61 +1,51 @@
-"""Shared pytest fixtures and environment setup.
-
-Loads the developer's .env into os.environ *before* any app module is
-imported, so real credentials from .env are visible to tests. Falls back
-to dummy values only for variables that are still missing.
-
-This ordering matters: pydantic-settings resolves env vars before the
-.env file, so setting a dummy env var while the real value sits in .env
-would silently shadow the real value.
-"""
+"""Service tests use an offline intent plan; planner behavior has its own tests."""
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
-from dotenv import load_dotenv
-
-# ---------------------------------------------------------------------------
-# 1. Load .env (if present) into os.environ so integration tests see the
-#    developer's real credentials. Existing shell env values are preserved.
-# ---------------------------------------------------------------------------
-_env_path = Path(__file__).resolve().parent.parent / ".env"
-if _env_path.exists():
-    load_dotenv(_env_path, override=False)
+import pytest
 
 
-# ---------------------------------------------------------------------------
-# 2. Fill in dummy values for required secrets only if not already set.
-#    Case-insensitive check because pydantic-settings matches keys that way.
-# ---------------------------------------------------------------------------
-def _is_set(name: str) -> bool:
-    upper = name.upper()
-    return any(k.upper() == upper for k in os.environ)
+@pytest.fixture(autouse=True)
+def use_offline_service_intent_resolver(monkeypatch):
+    from app.capabilities.support import service
+    from app.capabilities.support.greeting import (
+        ConversationalIntent,
+        GreetingClassification,
+    )
+    from app.capabilities.support.intent_resolver import ResolvedIntent
+    from app.capabilities.support.live_data_check import (
+        is_general_process_question,
+        is_live_data_question,
+    )
+    from app.capabilities.support.live_data_classifier import classify
 
+    class OfflineIntentResolver:
+        def resolve(self, question, audience, conversation_history=None):
+            classified = classify(question, audience)
+            use_rag = is_general_process_question(question)
+            if use_rag and not is_live_data_question(question):
+                classified.intent = type(classified.intent).NONE
+            return ResolvedIntent(
+                intent=classified.intent,
+                entities=classified.entities,
+                source="deterministic",
+                reason=classified.reason,
+                use_rag=use_rag,
+                knowledge_query=question if use_rag else None,
+            )
 
-_DEFAULTS = {
-    "GROQ_API_KEY": "test-groq-key",
-    "GUARDRAIL_API_TOKEN": "test-guardrail-token",
-    "SWABI_API_KEY": "test-swabi-key",
-    "REDIS_URL": "",
-    # Existing tests exercise the legacy contract.  Gateway-mode behavior is
-    # covered explicitly by its own boundary tests.
-    "AI_AUTH_MODE": "legacy_service_token",
-}
+    class OfflineGreetingClassifier:
+        def classify(self, _message, conversation_history=None):
+            return GreetingClassification(
+                greeting_only=False,
+                intent=ConversationalIntent.OTHER,
+                confidence=1.0,
+            )
 
-for _name, _value in _DEFAULTS.items():
-    if not _is_set(_name):
-        os.environ[_name] = _value
-
-
-# ---------------------------------------------------------------------------
-# 3. Import pytest after env setup so nothing observes a partially
-#    configured environment.
-# ---------------------------------------------------------------------------
-import pytest  # noqa: E402
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
+    monkeypatch.setattr(service, "_get_resolver", OfflineIntentResolver)
+    monkeypatch.setattr(
+        service,
+        "_get_greeting_classifier",
+        OfflineGreetingClassifier,
+    )
+    
