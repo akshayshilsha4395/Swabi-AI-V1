@@ -700,13 +700,28 @@ user preference.
 ### Enquiry follow-ups
 
 The response returns an opaque `enquiry_id` when the extraction is saved.
-For clarification answers, send only the answer in `message`, that
-`enquiry_id`, and the answered question field(s) as `clarification_field`
-(a comma-separated string or list). The route loads the
-previous extraction from Redis, merges the answer, recalculates dependent
-values such as a total budget's per-person amount, and saves the updated state.
-The request's `request_id` remains a per-HTTP-request tracing identifier and
-must not be reused as the enquiry session ID.
+The first request puts the full trip description in `message`. If the response
+has clarifying questions, a server-managed follow-up sends only the user's
+answer in `message`, the same `enquiry_id`, and the answered question's exact
+`field` value(s) in `clarification_field`. Do not resend the original
+description, prior extraction, or human-readable question. `clarification_field`
+accepts one field name, a comma-separated string, or a list; values must match
+the `field` values in `clarifying_questions` (for example, `traveler_names`,
+`meals`, or `transport`). When answering multiple questions, combine the
+answers in `message` and provide all corresponding field names. It is required
+whenever `enquiry_id` is supplied.
+
+The route loads the prior extraction from Redis, applies only the addressed
+answers, recalculates dependent values such as a total budget's per-person
+amount, and saves the updated state. The response returns the updated
+extraction and the same `enquiry_id` for the next turn. `request_id` remains
+a per-HTTP-request tracing identifier and must not be used as the session ID.
+
+For clients that manage state themselves, or when an initial response has no
+`enquiry_id` because Redis is unavailable, send the user's answer with the
+prior response's `extraction` as `previous_extraction`. Do not send
+`previous_extraction` together with `enquiry_id`; the full original description
+does not need to be resent in either follow-up mode.
 
 Enquiry sessions expire after `ENQUIRY_SESSION_TTL_SECONDS` (default 86400)
 of inactivity; loading a session refreshes its TTL. An unknown or expired ID

@@ -196,7 +196,9 @@ closed on FastAPI shutdown (and again via `atexit` as a safety net).
 
 ```
 POST /api/v1/enquiry/understand
-Authorization: Bearer <GUARDRAIL_API_TOKEN>
+Authorization: Bearer <user JWT>
+X-Swabi-Principal: <base64url-encoded signed principal>
+X-Swabi-Principal-Signature: <hex HMAC-SHA-256 signature>
 Content-Type: application/json
 
 {
@@ -209,11 +211,16 @@ Content-Type: application/json
 }
 ```
 
-`message` is required and must be 1–4000 characters. For a server-managed
-follow-up, include the returned `enquiry_id` and the answered
-`clarification_field` (one key or a comma-separated/list of keys); do not also
-send `previous_extraction`. `previous_extraction` remains available for
-clients managing follow-up state themselves.
+In production gateway mode, NestJS sends the user JWT and signed principal
+headers shown above. See
+[`docs/auth_gateway_contract.md`](docs/auth_gateway_contract.md) for signing,
+scope, and deployment requirements. `GUARDRAIL_API_TOKEN` is accepted only
+when `AI_AUTH_MODE=legacy_service_token` during migration.
+
+`message` is required and must be 1–4000 characters. When using server-managed
+follow-ups, `clarification_field` is required with `enquiry_id`, and
+`previous_extraction` must not be sent in the same request. See the follow-up
+flow below for payload examples and the client-managed alternative.
 
 ### Response
 
@@ -288,34 +295,64 @@ existing `Optional` choice; meal timing still needs a supported meal option.
 An explicitly named itinerary maps to the existing `Local Sightseeing`
 activity, while the named stops remain in free text or the description.
 
-For clarification follow-ups, send only the user's answer in `message`, the
-preceding response's `enquiry_id`, and the answered question field(s) as
-`clarification_field` (a comma-separated string or list). The service loads
-and updates the saved extraction;
-clients do not need to resend the trip description or extraction. Re-answering
-`meals` or `activities` replaces that field, and updates to traveller count
-recalculate the existing budget's per-person amount without changing an
-explicit per-person/total budget scope. When no total is stated, the known
-traveller count starts with the number of named people; later name clarifications
-add newly named travellers to that count. A family trip with only one named
-traveller still asks whether additional people are travelling. The `enquiry_id`
-is distinct from the per-request `request_id` and expires after 24 hours of
-inactivity by default (`ENQUIRY_SESSION_TTL_SECONDS`). Redis must be available
-for server-managed follow-ups; when it is unavailable on an initial request,
-extraction still succeeds but `enquiry_id` is null.
-Answer one or several clarification fields per request, then reuse the
-returned `enquiry_id` for the next answer. For example:
+#### Sending clarification answers
+
+The initial request contains the full trip description in `message`. If
+clarifications are needed, the response returns an `enquiry_id` and
+`clarifying_questions`. For a server-managed follow-up, **do not resend the
+original description, the previous extraction, or the question text**. Send
+the traveller's answer in `message`, the same `enquiry_id`, and the exact
+`field` value from each question being answered in `clarification_field`.
+`request_id` is only for tracing one HTTP request; it is not the session ID.
+
+For example, if the response includes:
+
+```json
+{"field": "traveler_names", "question": "Please provide the names of the three adults."}
+```
+
+and the user answers “Rahul, Priya and Aarav”, send:
 
 ```json
 {
-  "message": "Karan, Priya, Aarav and Meera; accommodation is a 5-star hotel",
+  "message": "Rahul, Priya and Aarav",
   "enquiry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-  "clarification_field": "traveler_names, accommodation"
+  "clarification_field": "traveler_names"
 }
 ```
 
-`previous_extraction` remains supported for clients that manage state
-themselves. Responses from different sessions and clarification fields are
+`clarification_field` may be one field name, a comma-separated string, or a
+list of field names. Use the `field` values from `clarifying_questions`, not
+the human-readable question. Supported names include `destination`,
+`travel_date`, `travel_date_end`, `accommodation`, `transport`, `meals`,
+`tour_guide`, `activities`, `special_requests`, `traveler_names`, `budget`,
+and `travelers`. To answer several questions in one turn, combine the answers
+in `message` and identify each field, for example:
+
+```json
+{
+  "message": "25 travellers; breakfast and dinner; private SUV",
+  "enquiry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "clarification_field": ["traveler_names", "meals", "transport"]
+}
+```
+
+The response contains the updated extraction and the same `enquiry_id`; use
+that ID for the next clarification turn. Re-answering `meals` or `activities`
+replaces that field. Traveller-count changes recalculate the existing
+budget's per-person amount without changing an explicit per-person/total
+budget scope.
+
+If the initial response has `enquiry_id: null` because Redis is unavailable,
+or a client manages state itself, send the answer in `message` and the prior
+response's `extraction` object as `previous_extraction`. Do not send
+`enquiry_id` and `previous_extraction` together. The original description is
+not needed in this mode either because `previous_extraction` carries the
+previously extracted trip state.
+
+The `enquiry_id` expires after 24 hours of inactivity by default
+(`ENQUIRY_SESSION_TTL_SECONDS`). Redis must be available for server-managed
+follow-ups. Responses from different sessions and clarification fields are
 isolated in the response cache.
 
 For groups larger than 8, the total still includes every traveller, but only
@@ -919,6 +956,10 @@ Endpoints:
 - `GET /docs` — OpenAPI UI
 
 ### Smoke test
+
+The direct-call examples below use `AI_AUTH_MODE=legacy_service_token`.
+In gateway mode, call through NestJS using the signed headers documented in
+[`docs/auth_gateway_contract.md`](docs/auth_gateway_contract.md).
 
 ```bash
 curl http://localhost:8000/health
