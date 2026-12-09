@@ -107,7 +107,7 @@ Content-Type: application/json
 }
 ```
 
-Only `message` is required. Length: 1–4000 chars.
+`message` is required and must be 1–4000 characters.
 
 ### Response
 
@@ -203,11 +203,17 @@ Content-Type: application/json
   "message": "We want to visit Rajasthan from 15 January to 21 January 2027. There are 3 adults. Our budget is approximately 90,000 INR total. We want to visit Jaipur, Jodhpur and Udaipur with private transportation.",
   "user_id": "u_123",           // optional, reserved for personalization
   "currency_hint": "INR",       // optional, from customer profile
-  "previous_extraction": null     // optional, extraction returned by a prior turn
+  "enquiry_id": null,           // returned by a prior response for short follow-ups
+  "clarification_field": null,   // optional field key from clarifying_questions
+  "previous_extraction": null    // legacy client-managed follow-up state
 }
 ```
 
-Only `message` is required. Length: 1–4000 chars.
+`message` is required and must be 1–4000 characters. For a server-managed
+follow-up, include the returned `enquiry_id` and the answered
+`clarification_field` (one key or a comma-separated/list of keys); do not also
+send `previous_extraction`. `previous_extraction` remains available for
+clients managing follow-up state themselves.
 
 ### Response
 
@@ -259,8 +265,9 @@ Only `message` is required. Length: 1–4000 chars.
   ],
   "completeness": 0.6,
   "provider": "groq",
-  "prompt_version": "enquiry_980720a7",
-  "request_id": "gr_..."
+  "prompt_version": "enquiry_<hash>",
+  "request_id": "gr_...",
+  "enquiry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 }
 ```
 
@@ -281,11 +288,45 @@ existing `Optional` choice; meal timing still needs a supported meal option.
 An explicitly named itinerary maps to the existing `Local Sightseeing`
 activity, while the named stops remain in free text or the description.
 
-For a follow-up, send the preceding response's `extraction` object as
-`previous_extraction` along with the new message. Newly supplied values update
-the matching fields, while previously extracted values are retained. The cache
-key includes this context, so responses from distinct follow-up states cannot
-be mixed.
+For clarification follow-ups, send only the user's answer in `message`, the
+preceding response's `enquiry_id`, and the answered question field(s) as
+`clarification_field` (a comma-separated string or list). The service loads
+and updates the saved extraction;
+clients do not need to resend the trip description or extraction. Re-answering
+`meals` or `activities` replaces that field, and updates to traveller count
+recalculate the existing budget's per-person amount without changing an
+explicit per-person/total budget scope. When no total is stated, the known
+traveller count starts with the number of named people; later name clarifications
+add newly named travellers to that count. A family trip with only one named
+traveller still asks whether additional people are travelling. The `enquiry_id`
+is distinct from the per-request `request_id` and expires after 24 hours of
+inactivity by default (`ENQUIRY_SESSION_TTL_SECONDS`). Redis must be available
+for server-managed follow-ups; when it is unavailable on an initial request,
+extraction still succeeds but `enquiry_id` is null.
+Answer one or several clarification fields per request, then reuse the
+returned `enquiry_id` for the next answer. For example:
+
+```json
+{
+  "message": "Karan, Priya, Aarav and Meera; accommodation is a 5-star hotel",
+  "enquiry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "clarification_field": "traveler_names, accommodation"
+}
+```
+
+`previous_extraction` remains supported for clients that manage state
+themselves. Responses from different sessions and clarification fields are
+isolated in the response cache.
+
+For groups larger than 8, the total still includes every traveller, but only
+one representative's name is required; groups of 8 or fewer require every
+traveller's name. If the count is unknown, provide the names to infer it when
+there are no unnamed companions, or answer with a count such as `25` or
+`25, Harsh`. `me` and `myself` are not names, and a count-only answer retains
+an already recorded representative; if none is recorded, the service asks for
+one.
+Traveller totals have no 50-person schema ceiling, and the per-person budget
+uses the full total.
 
 ### Redis response cache
 
@@ -293,8 +334,8 @@ Enquiry Understanding optionally caches successful, validated responses in
 Redis. Enable it with `ENABLE_ENQUIRY_RESPONSE_CACHE=true`.
 
 - A key hashes normalized message text, `currency_hint`, `previous_extraction`,
-  model, prompt version, and response-schema version. Raw messages are never
-  used as Redis keys.
+  `enquiry_id`, `clarification_field`, model, prompt version, and
+  response-schema version. Raw messages are never used as Redis keys.
 - Cache entries expire after `ENQUIRY_RESPONSE_CACHE_TTL_SECONDS` (default:
   900 seconds). Each response receives the current HTTP request ID; request
   IDs are not stored in cached payloads.
@@ -390,13 +431,18 @@ present in the description, unsupported items are retained in
   Hotel`; this mapping does not apply to other stay types. A combined luxury
   hotels-and-resorts request maps to `Luxury Resort`; `property_type` retains
   `hotel+resort`. An unrated hotel paired with exactly one homestay, houseboat,
-  or villa uses that explicitly named option.
+  or villa uses that explicitly named option. A luxury/premium beach resort
+  maps to `Luxury Resort`; a villa mentioned as a separate pool or room
+  preference remains in `special_requests` and does not replace the resort.
 - **`transport`** (single string): `Private Cab`, `Private Cab (Sedan)`,
   `Private Tempo Traveller`, `Private SUV`, `Tempo Traveller (12-Seater)`,
   `Luxury Sedan`, `Shared Coach`. Generic private transportation maps to
   `Private Cab` and generic shared transportation to `Shared Coach`; explicit
   vehicle and seating details take precedence when stated. Drivetrain details
-  such as 4x4 are preserved in `special_requests`.
+  such as 4x4 are preserved in `special_requests`. When multiple vehicle
+  alternatives are requested, the first supported option is used in this
+  single-valued field and the alternative phrase is retained once in
+  `special_requests`.
 - **`meals`** (list): `Breakfast`, `Lunch`, `Dinner`, `All Meals`
 - **`tour_guide`** (single string): `English Speaking Guide`,
   `Local Language Guide`, `Photography Guide`, `Adventure Guide`, `Optional`.
@@ -435,19 +481,29 @@ counts. When no child or senior category is stated, identified travellers are
 classified as adults. Child ages remain null when unstated. Conflicting totals
 are flagged for confirmation with `traveller_count_review`.
 
+The representative-only rule applies when `travelers > 8`; exactly 8 still
+requires all names. For an unnumbered group with unnamed companions (for
+example, “me (Harsh) and my friends”), the named person is not assumed to be the
+whole party. Clarification replies treat a bare or leading number as the total,
+not as a name; `me`/`myself` are not traveller names. Explicit headcounts,
+including totals above 50, are accepted, and a total budget's per-person amount
+is recalculated using the full headcount.
+
 Potentially incompatible activity/destination pairs are retained exactly as
 requested and marked with `activity_destination_review` for downstream review.
 
 ### Scope
 
-Read-only. Does **not**:
+The service does not create business enquiries or write to the business
+database. It may temporarily persist extraction state in Redis for clarification
+follow-ups. It does **not**:
 
 - create an enquiry
 - call vendors or bids
 - touch bookings, payments, or escrow
 - write anything to the database
 
-It is a pure text → JSON transform.
+It is a text → structured JSON transform with optional, expiring follow-up state.
 
 ---
 
@@ -915,8 +971,8 @@ Key settings:
 | `LLM_CONSENSUS_ATTEMPTS` | `1` | Single call per message by default. |
 | `LLM_FALLBACK_ENABLED` | `true` | Enables Gemini fallback when a key is present |
 | `GEMINI_API_KEY` | `""` | Empty disables the fallback |
-| `GEMINI_MODEL` | `gemini-2.0-flash` | |
-| `GEMINI_TIMEOUT_SECONDS` | `15` | Wall-clock cap for the fallback |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | |
+| `GEMINI_TIMEOUT_SECONDS` | `30` | Wall-clock cap for the fallback |
 | `LLM_CIRCUIT_FAILURE_THRESHOLD` | `5` | |
 | `LLM_CIRCUIT_OPEN_SECONDS` | `60` | |
 | `SUPPORT_MAX_CONTEXT_CHUNKS` | `5` | Maximum retrieved chunks passed to RAG answer generation. |
@@ -929,6 +985,7 @@ Key settings:
 | `SUPPORT_CONVERSATION_TTL_SECONDS` | `1800` | Inactivity TTL for a server-managed support conversation; minimum 60 seconds. |
 | `SUPPORT_CONVERSATION_MAX_TURNS` | `10` | Maximum retained exchanges per conversation; Redis retains twice this number of messages. |
 | `ENABLE_ENQUIRY_RESPONSE_CACHE` | `false` | Enables Redis caching for successful enquiry-understanding responses. |
+| `ENQUIRY_SESSION_TTL_SECONDS` | `86400` | Inactivity lifetime of server-managed enquiry follow-up state; refreshed on read; minimum 60 seconds. |
 | `ENQUIRY_RESPONSE_CACHE_TTL_SECONDS` | `900` | Lifetime of an enquiry response cache entry. |
 | `ENQUIRY_RESPONSE_CACHE_LOCK_TTL_SECONDS` | `210` | Ownership-lock lifetime for an in-flight enquiry request. |
 | `ENQUIRY_RESPONSE_CACHE_LOCK_WAIT_SECONDS` | `210` | Maximum duplicate-request wait for the lock owner's result. |
@@ -1027,7 +1084,11 @@ app/
 ├── llm/                        Shared LLM gateway (Groq via httpx, retries)
 ├── capabilities/
 │   ├── chat_safety/            Chat Safety
-│   ├── enquiry/                Enquiry Understanding
+│   ├── enquiry/                Enquiry extraction and follow-up
+│   │   ├── prompts.py          Extraction instructions + version
+│   │   ├── schemas.py          Extraction and API models
+│   │   ├── service.py          Normalization + clarification logic
+│   │   └── session_store.py    Redis persistence for clarification sessions
 │   └── support/                RAG support, intent routing, live data
 ├── observability/              Counters, circuit breaker, request middleware
 ├── api/routes/                 health, metrics, chat_safety, enquiry, support

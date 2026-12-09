@@ -14,9 +14,9 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.capabilities.enquiry.constants import TourGuide
+from app.capabilities.enquiry.constants import ASKABLE_FIELDS, TourGuide
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +115,10 @@ class EnquiryExtraction(BaseModel):
     duration_nights: int | None = Field(default=None, ge=0, le=365)
 
     # Who / how many
-    travelers: int | None = Field(default=None, ge=1, le=50)
-    adults: int | None = Field(default=None, ge=0, le=50)  # BRD
+    travelers: int | None = Field(default=None, ge=1)
+    adults: int | None = Field(default=None, ge=0)  # BRD
     children: list[Child] = Field(default_factory=list)  # BRD
-    seniors: int | None = Field(default=None, ge=0, le=50)
+    seniors: int | None = Field(default=None, ge=0)
     traveler_details: list[TravelerDetail] = Field(default_factory=list, max_length=50)
 
     # Money
@@ -146,10 +146,53 @@ class EnquiryExtractRequest(BaseModel):
 
     user_id: str | None = None
     currency_hint: str | None = None
+    enquiry_id: str | None = Field(
+        default=None,
+        min_length=32,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="Opaque ID returned for a prior enquiry; send it with clarification answers.",
+    )
+    clarification_field: str | list[str] | None = Field(
+        default=None,
+        description=(
+            "One or more fields being answered, using field names from "
+            "clarifying_questions."
+        ),
+    )
     # A response extraction from the preceding turn.  It is optional and
-    # additive to the wire contract, allowing short answers such as "no
-    # meals" to update an enquiry without discarding earlier facts.
+    # retained for clients that manage follow-up state themselves.
     previous_extraction: EnquiryExtraction | None = None
+
+    @field_validator("clarification_field", mode="before")
+    @classmethod
+    def validate_clarification_field(cls, value: object) -> list[str] | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            entries = [value]
+        elif isinstance(value, list):
+            entries = value
+        else:
+            raise ValueError("clarification_field must be a field name or list of field names")
+
+        fields: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, str):
+                raise ValueError("clarification_field entries must be strings")
+            for field in entry.split(","):
+                normalized = field.strip().casefold()
+                if not normalized:
+                    continue
+                if normalized not in ASKABLE_FIELDS:
+                    raise ValueError(
+                        "clarification_field must identify supported enquiry fields"
+                    )
+                if normalized not in fields:
+                    fields.append(normalized)
+        if not fields:
+            raise ValueError("clarification_field must contain at least one field")
+        return fields
 
     @field_validator("message", mode="before")
     @classmethod
@@ -159,6 +202,14 @@ class EnquiryExtractRequest(BaseModel):
             if not value:
                 raise ValueError("message must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def validate_follow_up_state(self) -> EnquiryExtractRequest:
+        if self.enquiry_id is not None and self.previous_extraction is not None:
+            raise ValueError("provide enquiry_id or previous_extraction, not both")
+        if self.enquiry_id is not None and not self.clarification_field:
+            raise ValueError("clarification_field is required with enquiry_id")
+        return self
 
 
 # API - Response
@@ -182,3 +233,7 @@ class EnquiryUnderstandResponse(BaseModel):
     provider: str = ""
     prompt_version: str = ""
     request_id: str = ""
+    enquiry_id: str | None = Field(
+        default=None,
+        description="Opaque ID to reuse for subsequent clarification answers.",
+    )

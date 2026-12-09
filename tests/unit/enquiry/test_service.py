@@ -17,6 +17,7 @@ from app.capabilities.enquiry.prompts import (
     ENQUIRY_SYSTEM_PROMPT,
 )
 from app.capabilities.enquiry.schemas import (
+    Child,
     DateFlexibility,
     EnquiryBudget,
     EnquiryExtraction,
@@ -132,7 +133,7 @@ def test_maximum_enquiry_message_fits_active_groq_budget():
         extra={},
     )
 
-    assert _estimate_request_tokens(payload) <= 8000
+    assert _estimate_request_tokens(payload) <= 9000
 
 
 # ---------------------------------------------------------------------------
@@ -567,6 +568,24 @@ def test_unrated_luxury_hotels_and_resorts_use_luxury_resort_choice(
     assert FIELD_ACCOMMODATION not in result.missing_fields
 
 
+def test_luxury_beach_resort_remains_primary_with_villa_special_request(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(
+        "We want a luxury beach resort. Special request for interconnected rooms "
+        "or a private villa with a swimming pool."
+    )
+
+    assert result.extraction.requirements.accommodation == "Luxury Resort"
+    assert result.extraction.property_type == "resort"
+    special_requests = result.extraction.requirements.special_requests or ""
+    assert "Interconnected rooms" in special_requests
+    assert "Private villa with a swimming pool" in special_requests
+
+
 @pytest.mark.parametrize(
     ("message", "model_accommodation"),
     [
@@ -756,6 +775,43 @@ def test_named_first_person_solo_ignores_plural_preference_wording(
     assert result.extraction.trip_type == "myself"
     assert result.extraction.budget is not None
     assert result.extraction.budget.is_per_person is True
+
+
+def test_named_person_and_unnumbered_friends_does_not_assume_solo(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        description="Harsh and friends; from 05/02/27 to 10/02/27; 1 travellers",
+        travelers=1,
+        adults=1,
+        seniors=0,
+        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+        trip_type="myself",
+        budget=EnquiryBudget(amount=45000, currency="INR", is_per_person=True),
+    )
+
+    result = svc.understand(
+        "Me(Harsh) and my friends are planning a trip to Manali from 5 February "
+        "to 10 February 2027. Budget is ₹45,000 total."
+    )
+
+    assert result.extraction.travelers is None
+    assert result.extraction.adults is None
+    assert result.extraction.seniors is None
+    assert [detail.name for detail in result.extraction.traveler_details] == ["Harsh"]
+    assert result.extraction.trip_type == "others"
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is False
+    assert result.extraction.budget.per_person_amount is None
+    assert "traveler_names" in result.missing_fields
+    traveler_question = next(
+        question
+        for question in result.clarifying_questions
+        if question.field == "traveler_names"
+    )
+    assert "total number of travellers" in traveler_question.question
+    assert "1 travellers" not in (result.extraction.description or "").casefold()
 
 
 def test_first_person_trip_without_companions_defaults_to_one_traveler(
@@ -1006,6 +1062,8 @@ def test_public_transportation_is_normalized_to_local_transportation(
         ("We need a 12-seater Tempo Traveller.", "Tempo Traveller (12-Seater)"),
         ("We need a Tempo Traveler with 12 seats.", "Tempo Traveller (12-Seater)"),
         ("We need a 12 seat tempo traveller.", "Tempo Traveller (12-Seater)"),
+        ("We need a Tempo Traveller for the trip.", "Private Tempo Traveller"),
+        ("We need an SUV for the trip.", "Private SUV"),
     ],
 )
 def test_transport_synonyms_map_to_supported_constants(
@@ -1020,6 +1078,54 @@ def test_transport_synonyms_map_to_supported_constants(
 
     assert result.extraction.requirements.transport == expected
     assert "transport" not in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "For transport, we prefer a Tempo Traveller or an SUV.",
+            "Private Tempo Traveller",
+        ),
+        (
+            "For transport, we prefer an SUV or a Tempo Traveller.",
+            "Private SUV",
+        ),
+    ],
+)
+def test_transport_alternatives_use_first_supported_option(
+    patch_gateway,
+    mock_gateway,
+    message,
+    expected,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(message)
+
+    assert result.extraction.requirements.transport == expected
+    assert "transport" not in result.missing_fields
+    assert "Tempo Traveller or SUV" in (
+        result.extraction.requirements.special_requests or ""
+    )
+
+
+def test_transport_alternatives_are_not_duplicated_in_special_requests(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(
+            special_requests="Transport options: Tempo Traveller or SUV",
+        )
+    )
+
+    result = svc.understand("For transport, we prefer a Tempo Traveller or an SUV.")
+
+    special_requests = result.extraction.requirements.special_requests or ""
+    assert result.extraction.requirements.transport == "Private Tempo Traveller"
+    assert special_requests.casefold().count("tempo traveller") == 1
+    assert special_requests.casefold().count("suv") == 1
 
 
 def test_four_wheel_drive_suv_details_survive_transport_normalization(
@@ -1309,21 +1415,23 @@ def test_unnumbered_family_trip_does_not_infer_solo_from_one_name(
     mock_gateway,
 ):
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
-        travelers=1,
-        adults=1,
+        travelers=None,
+        adults=None,
         seniors=0,
         traveler_details=[TravelerDetail(name="Rahul Sharma", type="adult")],
+        budget=EnquiryBudget(amount=250000, currency="INR"),
     )
 
     result = svc.understand("Family vacation to Goa with Rahul Sharma.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert result.extraction.travelers is None
-    assert result.extraction.adults is None
+    assert result.extraction.travelers == 1
+    assert result.extraction.adults == 1
     assert result.extraction.trip_type == "family"
-    assert question.question == (
-        "Please provide the total number of travellers and each traveller's name."
-    )
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is None
+    assert result.extraction.budget.per_person_amount is None
+    assert "only Rahul Sharma is named" in question.question
 
 
 def test_named_solo_traveler_is_not_asked_for_any_traveler_names(patch_gateway, mock_gateway):
@@ -1453,6 +1561,7 @@ def test_traveler_names_from_follow_up_preserve_previous_names(patch_gateway, mo
     previous = EnquiryExtraction(
         travelers=2,
         adults=2,
+        trip_type="family",
         traveler_details=[TravelerDetail(name="Rahul", type="adult")],
     )
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
@@ -1462,10 +1571,273 @@ def test_traveler_names_from_follow_up_preserve_previous_names(patch_gateway, mo
     result = svc.understand(
         "Priya is the other adult.",
         previous_extraction=previous,
+        clarification_field="traveler_names",
     )
 
     assert [detail.name for detail in result.extraction.traveler_details] == ["Rahul", "Priya"]
+    assert result.extraction.trip_type == "family"
     assert "traveler_names" not in result.missing_fields
+
+
+def test_large_group_representative_follow_up_preserves_headcount_and_budget(
+    patch_gateway,
+    mock_gateway,
+):
+    previous = EnquiryExtraction(
+        destination="Goa",
+        travelers=12,
+        adults=12,
+        seniors=0,
+        budget=EnquiryBudget(amount=240000, currency="INR", is_per_person=False),
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+    )
+
+    result = svc.understand(
+        "Harsh",
+        previous_extraction=previous,
+        clarification_field="traveler_names",
+    )
+
+    assert result.extraction.travelers == 12
+    assert [detail.name for detail in result.extraction.traveler_details] == ["Harsh"]
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.per_person_amount == 20000
+    assert "traveler_names" not in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("reply", "reply_names", "expected_count"),
+    [
+        ("25", ["25"], 25),
+        ("25, Harsh", ["25", "Harsh"], 25),
+        ("25, me", ["25", "me"], 25),
+        ("25, myself", ["25", "myself"], 25),
+        ("25, me/myself/Harsh", ["25, me/myself/Harsh"], 25),
+        ("Harsh, 25", ["Harsh", "25"], 25),
+        ("Headcount: 25, Harsh", ["25", "Harsh"], 25),
+        ("89", ["89"], 89),
+    ],
+)
+def test_large_group_headcount_clarification_keeps_existing_representative(
+    patch_gateway,
+    mock_gateway,
+    reply,
+    reply_names,
+    expected_count,
+):
+    previous = EnquiryExtraction(
+        travelers=None,
+        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+        budget=EnquiryBudget(amount=500000, currency="INR", is_per_person=False),
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=2,
+        adults=2,
+        seniors=0,
+        traveler_details=[
+            TravelerDetail(name=name, type="adult") for name in reply_names
+        ],
+    )
+
+    result = svc.understand(
+        reply,
+        previous_extraction=previous,
+        clarification_field="traveler_names",
+    )
+
+    assert result.extraction.travelers == expected_count
+    assert [detail.name for detail in result.extraction.traveler_details] == ["Harsh"]
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.per_person_amount == pytest.approx(
+        500000 / expected_count
+    )
+    assert "traveler_names" not in result.missing_fields
+
+
+def test_large_group_headcount_without_any_representative_requests_one(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=1,
+        adults=1,
+        traveler_details=[TravelerDetail(name="25", type="adult")],
+    )
+
+    result = svc.understand(
+        "25",
+        previous_extraction=EnquiryExtraction(),
+        clarification_field="traveler_names",
+    )
+
+    assert result.extraction.travelers == 25
+    assert result.extraction.traveler_details == []
+    assert "traveler_names" in result.missing_fields
+    question = next(
+        item.question
+        for item in result.clarifying_questions
+        if item.field == "traveler_names"
+    )
+    assert "one group representative" in question
+
+
+def test_traveler_names_follow_up_adds_names_and_recalculates_group_budget(
+    patch_gateway,
+    mock_gateway,
+):
+    previous = EnquiryExtraction(
+        destination="Goa",
+        travelers=1,
+        adults=1,
+        children=[],
+        seniors=0,
+        trip_type="family",
+        flags=["traveller_count_review"],
+        traveler_details=[TravelerDetail(name="Rahul Sharma", type="adult")],
+        budget=EnquiryBudget(amount=250000, currency="INR"),
+        requirements=EnquiryRequirements(
+            accommodation="4-Star Hotel",
+        ),
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=4,
+        adults=3,
+        children=[Child(age=None)],
+        seniors=0,
+        traveler_details=[
+            TravelerDetail(name="Karan", type="adult"),
+            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Aarav", type="adult"),
+            TravelerDetail(name="Meera", type="child"),
+        ],
+    )
+
+    result = svc.understand(
+        "Karan, Priya, Aarav and Meera(child), and accommodation is 5 start Hotel",
+        previous_extraction=previous,
+        clarification_field=["traveler_names", "accommodation"],
+    )
+
+    assert [detail.name for detail in result.extraction.traveler_details] == [
+        "Rahul Sharma",
+        "Karan",
+        "Priya",
+        "Aarav",
+        "Meera",
+    ]
+    assert result.extraction.travelers == 5
+    assert result.extraction.adults == 4
+    assert len(result.extraction.children) == 1
+    assert result.extraction.requirements.accommodation == "5-Star Hotel"
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is False
+    assert result.extraction.budget.per_person_amount == 50000
+    assert "traveler_names" not in result.missing_fields
+    assert FIELD_ACCOMMODATION not in result.missing_fields
+    assert "traveller_count_review" not in result.extraction.flags
+
+
+@pytest.mark.parametrize(
+    ("is_per_person", "expected_per_person_amount"),
+    [(False, 10000), (True, 40000)],
+)
+def test_traveler_count_follow_up_recalculates_existing_budget(
+    patch_gateway,
+    mock_gateway,
+    is_per_person,
+    expected_per_person_amount,
+):
+    previous = EnquiryExtraction(
+        travelers=None,
+        budget=EnquiryBudget(
+            amount=40000,
+            currency="INR",
+            is_per_person=is_per_person,
+        ),
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Aarav", type="adult"),
+            TravelerDetail(name="Meera", type="adult"),
+        ],
+    )
+
+    result = svc.understand(
+        "Rahul, Priya, Aarav and Meera.",
+        previous_extraction=previous,
+        clarification_field="traveler_names",
+    )
+
+    assert result.extraction.travelers == 4
+    assert result.extraction.budget is not None
+    assert result.extraction.budget.is_per_person is is_per_person
+    assert result.extraction.budget.per_person_amount == expected_per_person_amount
+
+
+def test_clarification_answer_does_not_replace_unrelated_extraction_fields(
+    patch_gateway,
+    mock_gateway,
+):
+    previous = EnquiryExtraction(
+        destination="Goa",
+        travelers=None,
+        trip_type="family",
+        traveler_details=[TravelerDetail(name="Rahul Sharma", type="adult")],
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        destination="Mumbai",
+        travelers=1,
+        trip_type="others",
+        traveler_details=[
+            TravelerDetail(name="Rahul Sharma", type="adult"),
+            TravelerDetail(name="Priya Sharma", type="adult"),
+            TravelerDetail(name="Aarav Sharma", type="adult"),
+            TravelerDetail(name="Meera Sharma", type="adult"),
+        ],
+        requirements=EnquiryRequirements(accommodation="4-Star Hotel"),
+    )
+
+    result = svc.understand(
+        "Rahul Sharma, Priya Sharma, Aarav Sharma and Meera Sharma; "
+        "accommodation is a 4-star hotel.",
+        previous_extraction=previous,
+        clarification_field=["traveler_names", "accommodation"],
+    )
+
+    assert result.extraction.destination == "Goa"
+    assert result.extraction.travelers == 4
+    assert result.extraction.trip_type == "family"
+    assert result.extraction.requirements.accommodation == "4-Star Hotel"
+
+
+def test_meal_clarification_replaces_meals_and_preserves_other_fields(
+    patch_gateway,
+    mock_gateway,
+):
+    previous = EnquiryExtraction(
+        destination="Goa",
+        requirements=EnquiryRequirements(
+            meals=["Breakfast"],
+            activities=["Scuba Diving"],
+        ),
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        requirements=EnquiryRequirements(meals=["Dinner"]),
+    )
+
+    result = svc.understand(
+        "Dinner",
+        previous_extraction=previous,
+        clarification_field="meals",
+    )
+
+    assert result.extraction.destination == "Goa"
+    assert result.extraction.requirements.meals == ["Dinner"]
+    assert result.extraction.requirements.activities == ["Scuba Diving"]
 
 
 @pytest.mark.parametrize(

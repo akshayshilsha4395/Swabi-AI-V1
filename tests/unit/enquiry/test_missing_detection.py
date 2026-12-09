@@ -197,6 +197,62 @@ def test_traveler_names_are_required_and_must_match_count():
     assert FIELD_TRAVELER_NAMES not in detect_missing_fields(complete)
 
 
+@pytest.mark.parametrize(
+    ("travelers", "named_travelers", "is_missing"),
+    [
+        (8, 1, True),
+        (9, 0, True),
+        (9, 1, False),
+    ],
+)
+def test_large_groups_require_only_one_representative_name(
+    travelers,
+    named_travelers,
+    is_missing,
+):
+    extraction = EnquiryExtraction(
+        travelers=travelers,
+        traveler_details=[
+            TravelerDetail(name=f"Traveller {index}", type="adult")
+            for index in range(named_travelers)
+        ],
+    )
+
+    assert (FIELD_TRAVELER_NAMES in detect_missing_fields(extraction)) is is_missing
+
+
+def test_large_group_name_question_requests_one_representative():
+    extraction = EnquiryExtraction(travelers=9)
+
+    question = generate_clarifying_questions(
+        [FIELD_TRAVELER_NAMES],
+        extraction,
+    )[0]
+
+    assert question.question == (
+        "Please provide the name of one group representative; no other "
+        "traveller names are needed."
+    )
+
+
+def test_large_group_count_review_question_does_not_request_every_name():
+    extraction = EnquiryExtraction(
+        travelers=9,
+        adults=8,
+        seniors=0,
+        flags=["traveller_count_review"],
+        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+    )
+
+    question = generate_clarifying_questions(
+        [FIELD_TRAVELER_NAMES],
+        extraction,
+    )[0]
+
+    assert "one group representative's name" in question.question
+    assert "No other traveller names are needed." in question.question
+
+
 def test_traveler_names_require_the_correct_adult_child_composition():
     e = EnquiryExtraction(
         travelers=4,
@@ -258,7 +314,9 @@ def test_traveler_names_question_requests_count_when_unknown():
         EnquiryExtraction(),
     )[0]
     assert question.question == (
-        "Please provide the total number of travellers and each traveller's name."
+        "Please confirm the total number of travellers and provide every name "
+        "if the group has 8 or fewer. For a larger group, provide one "
+        "representative's name."
     )
 
 

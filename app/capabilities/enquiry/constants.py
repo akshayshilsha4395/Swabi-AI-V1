@@ -181,3 +181,6 @@ ASKABLE_FIELDS: tuple[str, ...] = REQUIRED_FIELDS + RECOMMENDED_FIELDS
 # There must be one question for each missing required field.  Do not cap this
 # below ten: doing so makes the response internally inconsistent.
 MAX_CLARIFYING_QUESTIONS = len(REQUIRED_FIELDS)
+
+# Above this group size, only one representative's name is required.
+LARGE_GROUP_TRAVELER_THRESHOLD = 8

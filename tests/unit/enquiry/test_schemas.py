@@ -168,9 +168,10 @@ def test_extraction_duration_bounds():
         EnquiryExtraction(duration_days=366)
 
 
-def test_extraction_travelers_bounds():
+def test_extraction_traveler_count_accepts_large_groups_and_rejects_zero():
     assert EnquiryExtraction(travelers=1).travelers == 1
     assert EnquiryExtraction(travelers=50).travelers == 50
+    assert EnquiryExtraction(travelers=89, adults=89, seniors=0).travelers == 89
     with pytest.raises(ValidationError):
         EnquiryExtraction(travelers=0)
 
@@ -227,6 +228,54 @@ def test_request_optional_fields():
     r = EnquiryExtractRequest(message="hi")
     assert r.user_id is None
     assert r.currency_hint is None
+    assert r.enquiry_id is None
+
+
+def test_request_accepts_an_enquiry_id_and_clarification_field():
+    request = EnquiryExtractRequest(
+        message="Four travellers: Rahul, Priya, Aarav and Meera.",
+        enquiry_id="e" * 43,
+        clarification_field="traveler_names",
+    )
+    assert request.enquiry_id == "e" * 43
+    assert request.clarification_field == ["traveler_names"]
+
+
+@pytest.mark.parametrize(
+    "clarification_field",
+    [
+        "traveler_names, accommodation",
+        ["traveler_names", "accommodation"],
+        ["traveler_names, accommodation"],
+    ],
+)
+def test_request_accepts_multiple_clarification_fields(clarification_field):
+    request = EnquiryExtractRequest(
+        message="Four travellers; 5-star hotel.",
+        enquiry_id="e" * 43,
+        clarification_field=clarification_field,
+    )
+    assert request.clarification_field == ["traveler_names", "accommodation"]
+
+
+def test_request_rejects_unknown_clarification_fields():
+    with pytest.raises(ValidationError):
+        EnquiryExtractRequest(message="answer", clarification_field="unknown")
+
+
+def test_request_rejects_client_state_with_server_session_id():
+    with pytest.raises(ValidationError):
+        EnquiryExtractRequest(
+            message="answer",
+            enquiry_id="e" * 43,
+            clarification_field="traveler_names",
+            previous_extraction=EnquiryExtraction(),
+        )
+
+
+def test_request_requires_clarification_field_with_enquiry_id():
+    with pytest.raises(ValidationError):
+        EnquiryExtractRequest(message="answer", enquiry_id="e" * 43)
 
 
 # ---------------------------------------------------------------------------
@@ -248,6 +297,7 @@ def test_response_metadata_defaults():
     assert r.provider == ""
     assert r.prompt_version == ""
     assert r.request_id == ""
+    assert r.enquiry_id is None
     assert r.missing_fields == []
     assert r.clarifying_questions == []
 
