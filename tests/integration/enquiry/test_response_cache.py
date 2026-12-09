@@ -55,7 +55,12 @@ def test_enquiry_cache_miss_stores_success_without_request_id(monkeypatch):
         )
 
     assert response.status_code == 200
-    understand.assert_called_once_with("trip to Manali", currency_hint="inr")
+    understand.assert_called_once_with(
+        "trip to Manali",
+        currency_hint="inr",
+        previous_extraction=None,
+        clarification_field=None,
+    )
     set_json.assert_awaited_once()
     cached_value = set_json.await_args.args[1]
     assert cached_value["request_id"] == ""

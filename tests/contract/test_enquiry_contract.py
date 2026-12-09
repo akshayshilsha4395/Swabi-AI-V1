@@ -98,6 +98,7 @@ def test_top_level_response_fields_locked():
         "provider",
         "prompt_version",
         "request_id",
+        "enquiry_id",
     }
     assert set(body.keys()) == expected, (
         f"Response top-level fields drifted. "

@@ -35,6 +35,7 @@ from app.capabilities.enquiry.constants import (
     FIELD_TRAVELERS,
     FIELD_WHEN,
     KNOWN_ACTIVITIES,
+    LARGE_GROUP_TRAVELER_THRESHOLD,
     MAX_CLARIFYING_QUESTIONS,
     REQUIRED_FIELDS,
     UNCONFIRMED_NEGATIVE_VALUES,
@@ -117,7 +118,10 @@ _BROAD_DATE_PATTERN = re.compile(
     rf")\b",
     re.IGNORECASE,
 )
-_STAR_RATING_PATTERN = re.compile(r"\b([3-5])\s*[- ]?\s*star\b", re.IGNORECASE)
+_STAR_RATING_PATTERN = re.compile(
+    r"\b([3-5])\s*[- ]?\s*star(?:t(?=\s+hotel\b))?\b",
+    re.IGNORECASE,
+)
 _FLEX_WINDOW_PATTERN = re.compile(
     r"\bflexible\b[^.;]{0,80}?(?:\b(?:by|within|plus\s+or\s+minus)\s*|(?:\+/-|±)\s*)"
     r"(\d+)(?:\s*(?:-|to)\s*(\d+))?\s*days?\b",
@@ -617,6 +621,17 @@ def _preserve_extraction_details(extraction: EnquiryExtraction) -> None:
     summary = extraction.description
     details: list[str] = []
 
+    if summary and extraction.travelers is None:
+        summary = re.sub(
+            r"(?:\s*[;,]\s*)?(?:for\s+)?"
+            r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+            r"travell?ers?\b",
+            "",
+            summary,
+            flags=re.IGNORECASE,
+        )
+        summary = re.sub(r"\s+", " ", summary).strip(" ,;.")
+
     if summary is None and extraction.destination:
         summary = f"Trip to {extraction.destination}"
     elif summary is None and extraction.duration_days:
@@ -674,11 +689,32 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     has_houseboat = re.search(r"\bhouse\s*boats?\b", message, re.IGNORECASE) is not None
     has_homestay = re.search(r"\bhomestays?\b", message, re.IGNORECASE) is not None
     has_villa = re.search(r"\bvillas?\b", message, re.IGNORECASE) is not None
+    villa_in_special_request = has_villa and re.search(
+        r"\bspecial requests?\b[^.!?]*\bvillas?\b",
+        message,
+        re.IGNORECASE,
+    ) is not None
+    if villa_in_special_request:
+        has_villa = False
 
     _preserve_extraction_details(extraction)
     _apply_explicit_negative_preferences(message, extraction)
     _preserve_vegetarian_meals(message, extraction)
     _validate_tour_guide_evidence(message, extraction)
+    if villa_in_special_request:
+        villa_request = (
+            "Private villa with a swimming pool"
+            if re.search(
+                r"\bprivate\s+villas?\b[^.!?]*\bswimming\s+pool\b"
+                r"|\bswimming\s+pool\b[^.!?]*\bprivate\s+villas?\b",
+                message,
+                re.IGNORECASE,
+            )
+            else "Private villa"
+        )
+        _append_requirement_detail(extraction, villa_request)
+    if re.search(r"\binterconnected\s+rooms?\b", message, re.IGNORECASE):
+        _append_requirement_detail(extraction, "Interconnected rooms")
     if (
         re.search(r"\b(?:tour\s+)?guide\b", message, re.IGNORECASE)
         and req.tour_guide is None
@@ -997,6 +1033,51 @@ def _normalize_categorical_fields(message: str, extraction: EnquiryExtraction) -
                 )
         req.transport = None
 
+    tempo_match = re.search(r"\btempo\s+travell?er\b", normalized)
+    suv_match = re.search(r"\bsuvs?\b", normalized)
+    vehicle_alternatives = (
+        tempo_match is not None
+        and suv_match is not None
+        and (
+            re.search(
+                r"\btempo\s+travell?er\b[^.!?]{0,40}\b(?:or|and)\b"
+                r"[^.!?]{0,20}\bsuvs?\b",
+                normalized,
+            )
+            is not None
+            or re.search(
+                r"\bsuvs?\b[^.!?]{0,40}\b(?:or|and)\b"
+                r"[^.!?]{0,20}\btempo\s+travell?er\b",
+                normalized,
+            )
+            is not None
+        )
+    )
+    if vehicle_alternatives and tempo_match is not None and suv_match is not None:
+        if tempo_match.start() < suv_match.start():
+            req.transport = (
+                Transport.TEMPO_TRAVELLER_12.value
+                if _tempo_traveller_12_seater_requested(message)
+                else Transport.PRIVATE_TEMPO_TRAVELLER.value
+            )
+        else:
+            req.transport = Transport.PRIVATE_SUV.value
+        special_requests = req.special_requests or ""
+        if not (
+            re.search(r"\btempo\s+travell?er\b", special_requests, re.IGNORECASE)
+            and re.search(r"\bsuvs?\b", special_requests, re.IGNORECASE)
+        ):
+            _append_requirement_detail(
+                extraction,
+                "Transport options requested: Tempo Traveller or SUV",
+            )
+    elif _tempo_traveller_12_seater_requested(message):
+        req.transport = Transport.TEMPO_TRAVELLER_12.value
+    elif tempo_match is not None:
+        req.transport = Transport.PRIVATE_TEMPO_TRAVELLER.value
+    elif suv_match is not None:
+        req.transport = Transport.PRIVATE_SUV.value
+
     if req.transport is None:
         if re.search(r"\bprivate\b[^.;!?]{0,20}\bsuv\b", normalized):
             req.transport = Transport.PRIVATE_SUV.value
@@ -1150,9 +1231,9 @@ def _normalize_categorical_fields(message: str, extraction: EnquiryExtraction) -
         "peaceful": r"\bpeaceful\b",
         "romantic": r"\bromantic\b",
         "mountain": r"\bmountains?\b",
-        "3-star": r"\b3\s*[- ]?\s*star\b",
-        "4-star": r"\b4\s*[- ]?\s*star\b",
-        "5-star": r"\b5\s*[- ]?\s*star\b",
+        "3-star": r"\b3\s*[- ]?\s*star(?:t(?=\s+hotel\b))?\b",
+        "4-star": r"\b4\s*[- ]?\s*star(?:t(?=\s+hotel\b))?\b",
+        "5-star": r"\b5\s*[- ]?\s*star(?:t(?=\s+hotel\b))?\b",
     }
     extraction.tags = [
         tag
@@ -1355,7 +1436,12 @@ def _preserve_vegetarian_meals(message: str, extraction: EnquiryExtraction) -> N
             )
 
 
-def _normalize_trip_type(message: str, extraction: EnquiryExtraction) -> None:
+def _normalize_trip_type(
+    message: str,
+    extraction: EnquiryExtraction,
+    *,
+    preserve_existing: bool = False,
+) -> None:
     normalized = message.casefold()
     family_pattern = (
         r"\bfamil(?:y|ies)\s+(?:trip|holiday|vacation|travel|outing|members|of)\b"
@@ -1369,6 +1455,18 @@ def _normalize_trip_type(message: str, extraction: EnquiryExtraction) -> None:
     if re.search(family_pattern, normalized):
         extraction.trip_type = TripType.FAMILY.value
         _append_unique(extraction.tags, "family")
+    elif _has_group_travel_cue(message) and not re.search(
+        solo_pattern,
+        normalized,
+    ):
+        extraction.trip_type = TripType.OTHERS.value
+    elif (
+        preserve_existing
+        and extraction.trip_type
+        in {TripType.MYSELF.value, TripType.FAMILY.value, TripType.OTHERS.value}
+        and not re.search(solo_pattern, normalized)
+    ):
+        return
     elif (
         extraction.travelers == 1
         or re.search(solo_pattern, normalized)
@@ -1396,7 +1494,10 @@ def _budget_scope_from_message(message: str, travelers: int | None) -> bool | No
         for context in contexts
     ):
         return True
-    if travelers == 1:
+    if travelers == 1 and not (
+        _has_group_travel_cue(message)
+        and not re.search(r"\b(?:solo|alone|by myself)\b", message, re.IGNORECASE)
+    ):
         return True
     if any(
         re.search(
@@ -1419,7 +1520,19 @@ def _apply_budget_scope_fallback(message: str, extraction: EnquiryExtraction) ->
 
     is_per_person = _budget_scope_from_message(message, extraction.travelers)
     budget_was_mentioned = re.search(r"\bbudget\b", message, re.IGNORECASE) is not None
-    if is_per_person is not None:
+    scope_was_stated = re.search(
+        r"\bper\s+(?:person|head|travell?er|member)\b"
+        r"|\beach(?:\s+(?:person|travell?er|member))?\b"
+        r"|\btotal\b|\bwhole\s+group\b|\bentire\s+group\b"
+        r"|\bfor\s+both\s+of\s+us\b|\bfor\s+all\s+of\s+us\b",
+        message,
+        re.IGNORECASE,
+    ) is not None
+    if is_per_person is not None and (
+        budget_was_mentioned
+        or scope_was_stated
+        or extraction.budget.is_per_person is None
+    ):
         extraction.budget.is_per_person = is_per_person
     if is_per_person is None and budget_was_mentioned and extraction.description:
         extraction.description = re.sub(
@@ -1555,7 +1668,100 @@ def _calculate_per_person_budget(extraction: EnquiryExtraction) -> None:
     budget.per_person_amount = float(per_person)
 
 
-def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> None:
+def _clarification_traveler_count(
+    message: str,
+    clarification_fields: list[str] | None,
+) -> int | None:
+    if clarification_fields is None or FIELD_TRAVELER_NAMES not in clarification_fields:
+        return None
+
+    count_token = (
+        r"(?P<count>\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
+        r"couple|pair)"
+    )
+    leading_count = re.fullmatch(
+        rf"\s*{count_token}\s*(?:[,;:/|–-]\s*.+)?\s*",
+        message,
+        re.IGNORECASE,
+    )
+    trailing_count = re.fullmatch(
+        rf"\s*.+[,;:/|–-]\s*{count_token}\s*",
+        message,
+        re.IGNORECASE,
+    )
+    labeled_patterns = (
+        rf"\b(?:total(?:\s+(?:headcount|travellers?|travelers?|people))?|headcount)"
+        rf"\s*(?::|=|is)?\s*{count_token}\b",
+        rf"\b(?:group|party|family)\s+of\s+{count_token}\b",
+        rf"\b(?:a\s+)?total\s+of\s+{count_token}\b",
+        rf"\b{count_token}\s+(?:travellers?|travelers?|people|persons?|members?|guests?)\b",
+        rf"\b(?:we\s+are|there\s+are)\s+{count_token}\s+(?:of\s+us\b)?",
+    )
+    match = leading_count or trailing_count
+    if match is None:
+        match = next(
+            (
+                found
+                for pattern in labeled_patterns
+                if (found := re.search(pattern, message, re.IGNORECASE)) is not None
+            ),
+            None,
+        )
+    if match is None:
+        return None
+
+    value = match.group("count").casefold()
+    if value.isdigit():
+        count = int(value)
+    elif value in {"couple", "pair"}:
+        count = 2
+    else:
+        count = _NUMBER_WORDS[value]
+    return count if count >= 1 else None
+
+
+def _remove_non_name_clarification_entries(
+    extraction: EnquiryExtraction,
+    clarification_fields: list[str] | None,
+    message: str,
+) -> None:
+    if clarification_fields is None or FIELD_TRAVELER_NAMES not in clarification_fields:
+        return
+
+    non_names = {"i", "me", "myself", "we", "ourselves"}
+    has_headcount = _clarification_traveler_count(message, clarification_fields) is not None
+    valid_details: list[TravelerDetail] = []
+    for detail in extraction.traveler_details:
+        name = detail.name.strip()
+        if has_headcount:
+            name = re.sub(r"^\d{1,2}\s*[,;:/|–-]\s*", "", name)
+            name = re.sub(r"[,;:/|–-]\s*\d{1,2}$", "", name)
+        name = re.sub(
+            r"^(?:(?:me|myself|i)\s*[,;/]\s*)+",
+            "",
+            name,
+            flags=re.IGNORECASE,
+        )
+        if (
+            name.casefold() in non_names
+            or re.fullmatch(
+                r"\d{1,3}(?:\s+(?:travellers?|travelers?|people|persons?))?",
+                name,
+                re.IGNORECASE,
+            )
+        ):
+            continue
+        detail.name = name
+        valid_details.append(detail)
+    extraction.traveler_details = valid_details
+
+
+def _apply_traveler_consistency(
+    message: str,
+    extraction: EnquiryExtraction,
+    *,
+    clarification_fields: list[str] | None = None,
+) -> None:
     """Reconcile totals and category counts without hiding contradictory evidence."""
     number_pattern = (
         r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|couple|pair"
@@ -1700,8 +1906,9 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
     elif extraction.seniors is None and not senior_category_mentioned:
         extraction.seniors = 0
 
-    explicit_total = None
-    if total_match:
+    clarification_total = _clarification_traveler_count(message, clarification_fields)
+    explicit_total = clarification_total
+    if explicit_total is None and total_match:
         explicit_total = number(
             total_match.group("group_count")
             or total_match.group("plain")
@@ -1709,10 +1916,37 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
             or total_match.group("total")
         )
 
+    if (
+        clarification_fields is not None
+        and FIELD_TRAVELER_NAMES in clarification_fields
+        and explicit_total is None
+        and _valid_traveler_details(extraction)
+        and not _has_unquantified_group_members(message)
+        and not (
+            extraction.travelers is not None
+            and extraction.travelers > LARGE_GROUP_TRAVELER_THRESHOLD
+        )
+    ):
+        explicit_total = len(_valid_traveler_details(extraction))
+    elif (
+        explicit_total is None
+        and extraction.travelers is None
+        and _valid_traveler_details(extraction)
+        and not _has_unquantified_group_members(message)
+    ):
+        explicit_total = len(_valid_traveler_details(extraction))
+
     group_count_unknown = (
         explicit_total is None
-        and extraction.travelers == 1
+        and extraction.travelers in {None, 1}
         and _has_group_travel_cue(message)
+        and (
+            not _valid_traveler_details(extraction)
+            or (
+                len(_valid_traveler_details(extraction)) == 1
+                and _has_unquantified_group_members(message)
+            )
+        )
         and not re.search(r"\b(?:solo|alone|by myself)\b", message, re.IGNORECASE)
         and adult_match is None
         and explicit_child_count is None
@@ -1735,6 +1969,37 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
 
     if explicit_total is not None:
         extraction.travelers = explicit_total
+        details = _valid_traveler_details(extraction)
+        if (
+            len(details) == explicit_total
+            and adult_match is None
+            and child_match is None
+            and senior_match is None
+            and senior_relation_match is None
+        ):
+            extraction.adults = sum(detail.type == "adult" for detail in details)
+            extraction.seniors = sum(detail.type == "senior" for detail in details)
+            child_count = sum(detail.type == "child" for detail in details)
+            extraction.children = extraction.children[:child_count]
+            extraction.children.extend(
+                Child(age=None)
+                for _ in range(child_count - len(extraction.children))
+            )
+
+    if (
+        clarification_total is not None
+        and adult_match is None
+        and child_match is None
+        and senior_match is None
+        and senior_relation_match is None
+        and not child_category_mentioned
+        and not senior_category_mentioned
+    ):
+        extraction.seniors = extraction.seniors or 0
+        extraction.adults = max(
+            clarification_total - len(extraction.children) - extraction.seniors,
+            0,
+        )
 
     if extraction.travelers is not None:
         if (
@@ -1786,6 +2051,21 @@ def _apply_traveler_consistency(message: str, extraction: EnquiryExtraction) -> 
         extraction.adults = None
         extraction.children = []
         extraction.seniors = None
+    elif (
+        clarification_fields is not None
+        and FIELD_TRAVELER_NAMES in clarification_fields
+        and total_match is None
+        and adult_match is None
+        and child_match is None
+        and senior_match is None
+        and senior_relation_match is None
+        and _traveler_composition_matches_details(extraction)
+    ):
+        extraction.flags = [
+            flag
+            for flag in extraction.flags
+            if flag != EnquiryFlag.TRAVELLER_COUNT_REVIEW.value
+        ]
 
 
 def _is_first_person_solo_request(message: str) -> bool:
@@ -1831,7 +2111,21 @@ def _has_group_travel_cue(message: str) -> bool:
             rf"\b{group_terms}\s+(?:trip|holiday|vacation|travel|outing|tour)\b"
             rf"|\bwith\s+(?:(?:my|our|the)\s+)?{group_terms}(?![- ]friendly)\b"
             r"|\b(?:we|they)\s+(?:are\s+)?"
-            r"(?:travelling|traveling|going|visiting)\b",
+            r"(?:travelling|traveling|going|visiting)\b"
+            r"|\b(?:me|I)(?:\s*\([^)]*\))?\s+and\s+"
+            r"(?:(?:my|our|the)\s+)?"
+            r"(?:friends?|family|families|group|people|travellers?|travelers?)\b",
+            message,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _has_unquantified_group_members(message: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:friends|groups?|parties|teams|colleagues|"
+            r"co-workers|coworkers|siblings|cousins|we)\b",
             message,
             re.IGNORECASE,
         )
@@ -1865,7 +2159,7 @@ def _expected_traveler_composition(
     return adults, children, seniors
 
 
-def _traveler_names_complete(extraction: EnquiryExtraction) -> bool:
+def _traveler_composition_matches_details(extraction: EnquiryExtraction) -> bool:
     if extraction.travelers is None:
         return False
 
@@ -1873,22 +2167,40 @@ def _traveler_names_complete(extraction: EnquiryExtraction) -> bool:
     if len(details) != extraction.travelers:
         return False
 
-    if EnquiryFlag.TRAVELLER_COUNT_REVIEW.value in extraction.flags:
-        return False
-
     expected_adults, expected_children, expected_seniors = _expected_traveler_composition(
         extraction
     )
-    actual_adults = sum(detail.type == "adult" for detail in details)
-    if expected_adults is not None and actual_adults != expected_adults:
+    actual_counts = (
+        sum(detail.type == "adult" for detail in details),
+        sum(detail.type == "child" for detail in details),
+        sum(detail.type == "senior" for detail in details),
+    )
+    expected_counts = (expected_adults, expected_children, expected_seniors)
+    return all(
+        expected is None or actual == expected
+        for actual, expected in zip(actual_counts, expected_counts)
+    )
+
+
+def _traveler_names_complete(extraction: EnquiryExtraction) -> bool:
+    if EnquiryFlag.TRAVELLER_COUNT_REVIEW.value in extraction.flags:
         return False
-    actual_children = sum(detail.type == "child" for detail in details)
-    if expected_children is not None and actual_children != expected_children:
+
+    details = _valid_traveler_details(extraction)
+    if (
+        extraction.travelers is not None
+        and extraction.travelers > LARGE_GROUP_TRAVELER_THRESHOLD
+    ):
+        return bool(details)
+
+    if (
+        extraction.trip_type == TripType.FAMILY.value
+        and extraction.travelers == 1
+        and len(details) == 1
+    ):
         return False
-    actual_seniors = sum(detail.type == "senior" for detail in details)
-    if expected_seniors is not None and actual_seniors != expected_seniors:
-        return False
-    return True
+
+    return _traveler_composition_matches_details(extraction)
 
 
 def _count_word(count: int) -> str:
@@ -1907,10 +2219,20 @@ def _count_word(count: int) -> str:
 
 
 def _traveler_names_question(extraction: EnquiryExtraction | None) -> str:
-    if extraction is None or extraction.travelers is None:
+    if extraction is None:
         return "Please provide the total number of travellers and each traveller's name."
 
     if EnquiryFlag.TRAVELLER_COUNT_REVIEW.value in extraction.flags:
+        if (
+            extraction.travelers is not None
+            and extraction.travelers > LARGE_GROUP_TRAVELER_THRESHOLD
+        ):
+            return (
+                "The traveller total and category counts do not match. Please confirm "
+                "the total number of travellers, the adult, child, and senior counts, "
+                "and one group representative's name. No other traveller names are "
+                "needed."
+            )
         return (
             "The traveller total and category counts do not match. Please confirm the "
             "total number of travellers, the adult, child, and senior counts, and each "
@@ -1918,6 +2240,28 @@ def _traveler_names_question(extraction: EnquiryExtraction | None) -> str:
         )
 
     details = _valid_traveler_details(extraction)
+    if extraction.travelers is None:
+        return (
+            "Please confirm the total number of travellers and provide every name "
+            f"if the group has {LARGE_GROUP_TRAVELER_THRESHOLD} or fewer. For a "
+            f"larger group, provide one representative's name."
+        )
+    if extraction.travelers > LARGE_GROUP_TRAVELER_THRESHOLD and not details:
+        return (
+            "Please provide the name of one group representative; no other "
+            "traveller names are needed."
+        )
+    if (
+        extraction.trip_type == TripType.FAMILY.value
+        and extraction.travelers == 1
+        and len(details) == 1
+    ):
+        return (
+            f"You mentioned a family trip but only {details[0].name} is named. "
+            "Please provide the names of any additional travellers and confirm "
+            "the total number."
+        )
+
     if len(details) > extraction.travelers:
         return (
             f"You provided names for {len(details)} travellers but stated "
@@ -2141,59 +2485,169 @@ def _apply_currency_hint(extraction: EnquiryExtraction, currency_hint: str | Non
         extraction.budget.currency = currency_hint.strip().upper()
 
 
+def _normalize_clarification_fields(
+    clarification_field: str | list[str] | None,
+) -> list[str] | None:
+    if clarification_field is None:
+        return None
+    fields = (
+        clarification_field.split(",")
+        if isinstance(clarification_field, str)
+        else clarification_field
+    )
+    normalized = list(
+        dict.fromkeys(field.strip().casefold() for field in fields if field.strip())
+    )
+    return normalized or None
+
+
 def _merge_with_previous(
     previous: EnquiryExtraction,
     update: EnquiryExtraction,
+    *,
+    clarification_fields: list[str] | None = None,
+    explicit_traveler_count: bool = False,
 ) -> EnquiryExtraction:
     """Overlay a follow-up extraction onto the prior enquiry without loss.
 
-    Scalars from a follow-up win only when they contain an answer; list fields
-    are combined case-insensitively so a traveller can add preferences over
-    several turns.  This is deterministic and deliberately independent of
-    wording returned by the LLM.
+    Clarification-field updates are restricted to the addressed field and its
+    dependent values. Other follow-ups retain the additive merge behavior.
     """
     merged = previous.model_copy(deep=True)
+    clarification_updates = {
+        FIELD_DESTINATION: {"destination"},
+        FIELD_TRAVEL_DATE: {
+            "travel_date",
+            "travel_date_end",
+            "date_flexibility",
+            "duration_days",
+            "duration_nights",
+        },
+        FIELD_TRAVEL_DATE_END: {
+            "travel_date",
+            "travel_date_end",
+            "date_flexibility",
+            "duration_days",
+            "duration_nights",
+        },
+        FIELD_TRAVELERS: {
+            "travelers",
+            "adults",
+            "children",
+            "seniors",
+            "traveler_details",
+        },
+        FIELD_TRAVELER_NAMES: {
+            "travelers",
+            "adults",
+            "children",
+            "seniors",
+            "traveler_details",
+        },
+        FIELD_BUDGET: {"budget", "budget_range_min", "budget_range_max"},
+        FIELD_ACCOMMODATION: {"accommodation", "property_type"},
+        FIELD_TRANSPORT: {"transport", "special_requests"},
+        FIELD_MEALS: {"meals", "special_requests"},
+        FIELD_TOUR_GUIDE: {"tour_guide", "special_requests"},
+        FIELD_ACTIVITIES: {"activities", "special_requests"},
+        FIELD_SPECIAL_INSTRUCTIONS: {"special_requests"},
+    }
+    allowed_updates = None
+    if clarification_fields is not None:
+        allowed_updates = set()
+        for field in clarification_fields:
+            allowed_updates.update(clarification_updates.get(field, set()))
+
+    preserve_previous_traveler_counts = (
+        clarification_fields is not None
+        and FIELD_TRAVELER_NAMES in clarification_fields
+        and FIELD_TRAVELERS not in clarification_fields
+        and not explicit_traveler_count
+    )
+
     for field in (
-        "title", "description", "destination", "travel_date", "travel_date_end",
-        "date_flexibility", "duration_days", "duration_nights", "travelers", "adults",
-        "budget", "budget_range_min", "budget_range_max", "rooms", "property_type",
+        "title",
+        "description",
+        "destination",
+        "travel_date",
+        "travel_date_end",
+        "date_flexibility",
+        "duration_days",
+        "duration_nights",
+        "travelers",
+        "adults",
+        "seniors",
+        "budget",
+        "budget_range_min",
+        "budget_range_max",
+        "rooms",
+        "property_type",
         "trip_type",
     ):
+        if allowed_updates is not None and field not in allowed_updates:
+            continue
+        if preserve_previous_traveler_counts and field in {
+            "travelers",
+            "adults",
+            "seniors",
+        }:
+            continue
         value = getattr(update, field)
         if value is not None:
             setattr(merged, field, value)
 
     for field in ("children", "property_preferences", "flags", "tags"):
+        if allowed_updates is not None and field not in allowed_updates:
+            continue
         existing = getattr(merged, field)
         for item in getattr(update, field):
             if item not in existing:
                 existing.append(item)
 
-    existing_names: dict[str, list[int]] = {}
-    for index, detail in enumerate(merged.traveler_details):
-        existing_names.setdefault(detail.name.casefold(), []).append(index)
-    consumed_names: dict[str, int] = {}
-    for detail in update.traveler_details:
-        name_key = detail.name.casefold()
-        consumed = consumed_names.get(name_key, 0)
-        matches = existing_names.get(name_key, [])
-        if consumed < len(matches):
-            merged.traveler_details[matches[consumed]] = detail
-        else:
-            existing_names.setdefault(name_key, []).append(len(merged.traveler_details))
-            merged.traveler_details.append(detail)
-        consumed_names[name_key] = consumed + 1
+    if allowed_updates is None or "traveler_details" in allowed_updates:
+        existing_names: dict[str, list[int]] = {}
+        for index, detail in enumerate(merged.traveler_details):
+            existing_names.setdefault(detail.name.casefold(), []).append(index)
+        consumed_names: dict[str, int] = {}
+        for detail in update.traveler_details:
+            name_key = detail.name.casefold()
+            consumed = consumed_names.get(name_key, 0)
+            matches = existing_names.get(name_key, [])
+            if consumed < len(matches):
+                merged.traveler_details[matches[consumed]] = detail
+            else:
+                existing_names.setdefault(name_key, []).append(len(merged.traveler_details))
+                merged.traveler_details.append(detail)
+            consumed_names[name_key] = consumed + 1
 
     for field in (
         "accommodation", "transport", "tour_guide", "special_requests",
     ):
+        if allowed_updates is not None and field not in allowed_updates:
+            continue
         value = getattr(update.requirements, field)
         if value:
-            setattr(merged.requirements, field, value)
+            if (
+                field == "special_requests"
+                and clarification_fields is not None
+                and FIELD_SPECIAL_INSTRUCTIONS not in clarification_fields
+            ):
+                merged.requirements.special_requests = _append_special_request(
+                    merged.requirements.special_requests or "",
+                    value,
+                )
+            else:
+                setattr(merged.requirements, field, value)
     for field in ("meals", "activities"):
+        if allowed_updates is not None and field not in allowed_updates:
+            continue
         existing = getattr(merged.requirements, field)
-        for item in getattr(update.requirements, field):
-            _append_unique(existing, item)
+        updated = getattr(update.requirements, field)
+        if clarification_fields is not None and field in clarification_fields:
+            setattr(merged.requirements, field, updated.copy())
+        else:
+            for item in updated:
+                _append_unique(existing, item)
     return merged
 
 
@@ -2205,6 +2659,7 @@ def understand(
     *,
     currency_hint: str | None = None,
     previous_extraction: EnquiryExtraction | None = None,
+    clarification_field: str | list[str] | None = None,
 ) -> EnquiryUnderstandResponse:
     """Extract structured enquiry fields from a free-text request.
 
@@ -2213,8 +2668,20 @@ def understand(
     handlers.
     """
     gateway = _get_gateway()
+    clarification_fields = _normalize_clarification_fields(clarification_field)
+    explicit_traveler_count = (
+        _clarification_traveler_count(message, clarification_fields) is not None
+    )
+    prompt = message
+    if clarification_fields is not None:
+        field_names = ", ".join(clarification_fields)
+        prompt = (
+            "The following user message answers clarification questions for these "
+            f"fields: {field_names}. Extract answers relevant to those fields.\n"
+            f"User answer: {message}"
+        )
     extraction = gateway.generate_structured_sync(
-        prompt=message,
+        prompt=prompt,
         response_model=EnquiryExtraction,
         system=ENQUIRY_SYSTEM_PROMPT.replace(
             "{reference_date}",
@@ -2223,19 +2690,41 @@ def understand(
         temperature=0.0,
     ).model_copy(deep=True)
 
+    _remove_non_name_clarification_entries(
+        extraction,
+        clarification_fields,
+        message,
+    )
     _apply_date_guard(message, extraction)
     _apply_flexibility_window(message, extraction)
-    _apply_traveler_consistency(message, extraction)
+    _apply_traveler_consistency(
+        message,
+        extraction,
+        clarification_fields=clarification_fields,
+    )
     _apply_budget_fallback(message, extraction)
     _apply_semantic_preservation(message, extraction)
     _apply_currency_hint(extraction, currency_hint)
     if previous_extraction is not None:
-        extraction = _merge_with_previous(previous_extraction, extraction)
-        _apply_traveler_consistency(message, extraction)
+        extraction = _merge_with_previous(
+            previous_extraction,
+            extraction,
+            clarification_fields=clarification_fields,
+            explicit_traveler_count=explicit_traveler_count,
+        )
+        _apply_traveler_consistency(
+            message,
+            extraction,
+            clarification_fields=clarification_fields,
+        )
         _preserve_extraction_details(extraction)
     _apply_budget_scope_fallback(message, extraction)
     _calculate_per_person_budget(extraction)
-    _normalize_trip_type(message, extraction)
+    _normalize_trip_type(
+        message,
+        extraction,
+        preserve_existing=previous_extraction is not None and clarification_fields is not None,
+    )
     _normalize_categorical_fields(message, extraction)
     _preserve_transport_specifications(message, extraction)
     _preserve_unmapped_activity_details(extraction)

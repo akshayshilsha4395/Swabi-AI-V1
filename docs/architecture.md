@@ -2,7 +2,7 @@
 
 **Status:** Chat Safety + Phase 1 (Enquiry Understanding) + Phase 2 AI
 Support/RAG feature scope integrated; broader production rollout checks remain
-**Last updated:** November 2026
+**Last updated:** December 2026
 **Audience:** Engineers working on the Swabi AI service or integrating a
 new AI capability.
 
@@ -58,7 +58,8 @@ app/
 │       ├── constants.py        Enums, field names, thresholds
 │       ├── schemas.py          Extraction + request/response
 │       ├── prompts.py          Extraction prompt + version hash
-│       └── service.py          Extraction + missing-field detection
+│       ├── service.py          Extraction + normalization + missing fields
+│       └── session_store.py    Redis persistence for clarification sessions
 │   └── support/                Audience-aware RAG and live Swabi data
 │       ├── intent_resolver.py  Deterministic + LLM intent routing
 │       ├── live_data.py        Allowlisted NestJS reads, auth, decryption
@@ -571,8 +572,10 @@ and returns:
 3. Exactly one clarifying question for each missing required field.
 4. A completeness score (0.0–1.0) for the frontend to display.
 
-Read-only. It does not create enquiries, call vendors, or touch any
-persistent state. It is a pure text → JSON transform.
+It does not create enquiries or call vendors. It returns a structured
+text-to-JSON extraction and can retain that extraction temporarily in Redis
+so clients can answer clarification questions without resending the complete
+trip description.
 
 ### Why the shape is a superset
 
@@ -612,6 +615,16 @@ Everything downstream is deterministic:
   places.
 
 The frontend can rely on these being stable for a given extraction.
+
+The LLM proposes structured values; deterministic post-processing reconciles
+them with explicit user wording. This includes canonical accommodation and
+transport mappings, retaining unsupported requested details in
+`special_requests`, preventing duplicate transport/accommodation text, checking
+traveller composition, and recalculating total-budget per-person amounts. For
+example, a luxury beach resort remains the primary accommodation when a private
+villa is mentioned as a separate preference. For a transport alternatives
+phrase, the first supported vehicle is used in the scalar `transport` field and
+the alternatives are preserved in `special_requests`.
 
 ### Required-answer model
 
@@ -662,6 +675,18 @@ classified as adults. A stated child without an age is retained with
 `age: null`. When explicit counts disagree, the composition is flagged with
 `traveller_count_review` and the response asks for confirmation.
 
+The representative-only threshold is strictly greater than 8: groups of 8 or
+fewer require every traveller's name, while larger groups require one
+representative whose headcount includes them. An unnumbered group cue such as
+“me (Harsh) and my friends” does not make Harsh the whole party; the count
+remains unknown until clarified. In `traveler_names` replies, a bare number or
+leading count (for example, `25` or `25, Harsh`) is interpreted as the total,
+not a name; `me` and `myself` are discarded as placeholders, and an existing
+representative is retained. If no representative was provided, the service
+asks for one. Headcount fields accept positive integers without a 50-person
+ceiling. Per-person budget calculations use the full headcount, including the
+representative.
+
 Guide language or type is also evidence-bound: only the existing guide choices
 are emitted. A group tour coordinator is kept separate from tour-guide
 classification. Total budgets retain `amount` and expose a rounded,
@@ -674,12 +699,38 @@ user preference.
 
 ### Enquiry follow-ups
 
-The request may include an optional `previous_extraction` containing the
-`extraction` object returned for the preceding turn. The service extracts the
-new message, overlays supplied scalar answers, and merges list answers without
-duplicates. This retains previously captured trip details while a traveller
-answers a clarification such as "no meals". The client owns this context; the
-enquiry endpoint does not maintain a server-side conversation store.
+The response returns an opaque `enquiry_id` when the extraction is saved.
+The first request puts the full trip description in `message`. If the response
+has clarifying questions, a server-managed follow-up sends only the user's
+answer in `message`, the same `enquiry_id`, and the answered question's exact
+`field` value(s) in `clarification_field`. Do not resend the original
+description, prior extraction, or human-readable question. `clarification_field`
+accepts one field name, a comma-separated string, or a list; values must match
+the `field` values in `clarifying_questions` (for example, `traveler_names`,
+`meals`, or `transport`). When answering multiple questions, combine the
+answers in `message` and provide all corresponding field names. It is required
+whenever `enquiry_id` is supplied.
+
+The route loads the prior extraction from Redis, applies only the addressed
+answers, recalculates dependent values such as a total budget's per-person
+amount, and saves the updated state. The response returns the updated
+extraction and the same `enquiry_id` for the next turn. `request_id` remains
+a per-HTTP-request tracing identifier and must not be used as the session ID.
+
+For clients that manage state themselves, or when an initial response has no
+`enquiry_id` because Redis is unavailable, send the user's answer with the
+prior response's `extraction` as `previous_extraction`. Do not send
+`previous_extraction` together with `enquiry_id`; the full original description
+does not need to be resent in either follow-up mode.
+
+Enquiry sessions expire after `ENQUIRY_SESSION_TTL_SECONDS` (default 86400)
+of inactivity; loading a session refreshes its TTL. An unknown or expired ID
+returns 404, invalid stored state returns 500, and Redis unavailability on a
+follow-up returns 503 instead of silently processing without the previous
+state. If Redis is unavailable on an initial request, extraction still
+succeeds but `enquiry_id` is null. The legacy `previous_extraction` request
+field remains available to clients that manage follow-up state themselves;
+do not combine it with a server-managed `enquiry_id`.
 
 ### Redis response cache
 
@@ -690,9 +741,10 @@ support responses are never cached.
 
 The cache key is a SHA-256 digest of a canonical, versioned payload containing
 the whitespace-normalized message, normalized currency hint,
-`previous_extraction`, configured model, `ENQUIRY_PROMPT_VERSION`, and
-response-schema version. Message case and punctuation are preserved. The resulting key uses the
-`swabi:cache:enquiry-understand:v1:` prefix, so raw enquiry text is not exposed
+`previous_extraction`, `enquiry_id`, `clarification_field`, configured model,
+`ENQUIRY_PROMPT_VERSION`, and response-schema version. Message case and
+punctuation are preserved. The resulting key uses the
+`swabi:cache:enquiry-understand:v2:` prefix, so raw enquiry text is not exposed
 in Redis keys and prompt/schema changes naturally select a new entry.
 
 Only successful responses that pass normal response validation and
@@ -748,7 +800,9 @@ full list.
 Enquiry Understanding fails closed, unlike Chat Safety. A failed
 extraction returns 502 or 504 and the frontend prompts a retry. There is
 no fail-open path because a partial or missing extraction is worse than
-an explicit error.
+an explicit error. A failed initial session save is logged and the extraction
+is returned without an `enquiry_id`; a failed follow-up load or save is an
+explicit service-unavailable error so the client does not lose session state.
 
 ### AI Support
 
