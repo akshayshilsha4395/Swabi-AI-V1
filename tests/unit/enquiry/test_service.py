@@ -1651,6 +1651,34 @@ def test_traveler_names_from_follow_up_preserve_previous_names(patch_gateway, mo
     assert "traveler_names" not in result.missing_fields
 
 
+def test_traveler_profile_follow_up_preserves_existing_demographics(
+    patch_gateway,
+    mock_gateway,
+):
+    previous = EnquiryExtraction(
+        travelers=1,
+        adults=1,
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult", age=34, gender="male")
+        ],
+    )
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult", age=35, gender=None)
+        ],
+    )
+
+    result = svc.understand(
+        "Rahul is 35 years old.",
+        previous_extraction=previous,
+        clarification_field="traveler_names",
+    )
+
+    assert result.extraction.traveler_details == [
+        TravelerDetail(name="Rahul", type="adult", age=35, gender="male")
+    ]
+
+
 def test_large_group_representative_follow_up_preserves_headcount_and_budget(
     patch_gateway,
     mock_gateway,

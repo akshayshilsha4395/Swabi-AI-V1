@@ -24,7 +24,7 @@ The reference date is {reference_date}. Extract only stated facts plus derivatio
 
 IDENTITY
 - destination: primary city/region/travel destination, never merely an airport, pickup point, or hotel; retain additional stops in description.
-- description: concise summary of intent, duration, traveller composition, main and sub-destinations, and useful stated qualifiers (e.g. approximate budget/preferences); null if no meaningful summary.
+- description: concise summary of intent, duration, traveller composition, and each explicitly stated traveller's age and gender, main and sub-destinations, and useful stated qualifiers (e.g. approximate budget/preferences); never invent demographic details; null if no meaningful summary.
 - title: concise fallback only; the service creates the final title deterministically.
 - When a message is identified as an answer to one or more clarification fields, extract only facts from that answer relevant to those fields. Do not treat the field labels as user-provided content or replace unrelated trip facts. For a `traveler_names` answer, a bare number or a leading number such as “25, Harsh” is the total headcount, never a traveller name. “Me” or “myself” is not a name; retain the previously recorded representative rather than adding a placeholder.
 

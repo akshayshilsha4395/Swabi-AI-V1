@@ -628,6 +628,12 @@ villa is mentioned as a separate preference. For a transport alternatives
 phrase, the first supported vehicle is used in the scalar `transport` field and
 the alternatives are preserved in `special_requests`.
 
+The customer enquiry form keeps the transport choices aligned with
+`constants.py`, including both `Private Cab` and `Private Cab (Sedan)`.
+Traveler name, age, and gender are required profile details; the form does not
+prepopulate ages, and it applies extracted or clarified demographics to the
+matching adult, child, or senior profile.
+
 ### Required-answer model
 
 The ten required fields are, in order: `destination`, `travel_date`,
@@ -739,6 +745,11 @@ the `field` values in `clarifying_questions` (for example, `traveler_names`,
 `meals`, or `transport`). When answering multiple questions, combine the
 answers in `message` and provide all corresponding field names. It is required
 whenever `enquiry_id` is supplied.
+
+The customer form sends the current set of unanswered fields for each reply,
+allowing a single natural-language response to populate more than one field.
+When merging traveler profiles, a follow-up that supplies only an age or gender
+retains the other previously extracted demographic value.
 
 The route loads the prior extraction from Redis, applies only the addressed
 answers, recalculates dependent values such as a total budget's per-person

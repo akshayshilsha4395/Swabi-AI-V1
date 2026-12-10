@@ -2774,7 +2774,19 @@ def _merge_with_previous(
             consumed = consumed_names.get(name_key, 0)
             matches = existing_names.get(name_key, [])
             if consumed < len(matches):
-                merged.traveler_details[matches[consumed]] = detail
+                existing = merged.traveler_details[matches[consumed]]
+                merged.traveler_details[matches[consumed]] = detail.model_copy(
+                    update={
+                        "age": (
+                            detail.age if detail.age is not None else existing.age
+                        ),
+                        "gender": (
+                            detail.gender
+                            if detail.gender is not None
+                            else existing.gender
+                        ),
+                    }
+                )
             else:
                 existing_names.setdefault(name_key, []).append(len(merged.traveler_details))
                 merged.traveler_details.append(detail)
