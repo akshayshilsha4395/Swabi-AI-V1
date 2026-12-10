@@ -136,14 +136,12 @@ FIELD_TOUR_GUIDE = "tour_guide"
 FIELD_ACTIVITIES = "activities"
 FIELD_SPECIAL_INSTRUCTIONS = "special_requests"
 
-# Explicit accommodation, transport, meal, and special-request refusals require
-# confirmation.
+# Explicit refusals and dietary-only special-request answers require confirmation.
 UNCONFIRMED_NEGATIVE_VALUES: dict[str, tuple[str, ...]] = {
     FIELD_ACCOMMODATION: ("no accommodation required",),
     FIELD_TRANSPORT: ("no transport required",),
     FIELD_MEALS: ("no meals required",),
     FIELD_SPECIAL_INSTRUCTIONS: (
-        "no special requests",
         "vegetarian meals; no other special requests",
     ),
 }
@@ -178,9 +176,8 @@ OPTIONAL_FIELDS: tuple[str, ...] = (
 # Kept as the existing askable-field grouping for internal callers.
 ASKABLE_FIELDS: tuple[str, ...] = REQUIRED_FIELDS + RECOMMENDED_FIELDS
 
-# There must be one question for each missing required field.  Do not cap this
-# below ten: doing so makes the response internally inconsistent.
-MAX_CLARIFYING_QUESTIONS = len(REQUIRED_FIELDS)
+# Ask about budget after required fields when the traveller has not provided one.
+MAX_CLARIFYING_QUESTIONS = len(REQUIRED_FIELDS) + 1
 
 # Above this group size, only one representative's name is required.
 LARGE_GROUP_TRAVELER_THRESHOLD = 8

@@ -569,7 +569,8 @@ and returns:
 
 1. A structured `EnquiryExtraction` object (21 optional fields).
 2. A list of genuinely unanswered required field names.
-3. Exactly one clarifying question for each missing required field.
+3. One clarifying question for each missing required field, followed by an
+   optional budget question when no budget amount or range is available.
 4. A completeness score (0.0–1.0) for the frontend to display.
 
 It does not create enquiries or call vendors. It returns a structured
@@ -610,7 +611,8 @@ Everything downstream is deterministic:
 
 - `missing_fields` — computed from the extraction in a fixed order.
 - `clarifying_questions` — one template-backed question for every missing
-  required field, in the same order as `missing_fields`.
+  required field, in the same order as `missing_fields`; an optional budget
+  question may follow even though budget is not a required field.
 - `completeness` — `completed_required_fields / 10`, rounded to four decimal
   places.
 
@@ -630,9 +632,19 @@ the alternatives are preserved in `special_requests`.
 
 The ten required fields are, in order: `destination`, `travel_date`,
 `travel_date_end`, `accommodation`, `transport`, `meals`, `tour_guide`,
-`activities`, `special_requests`, and `traveler_names`. Budget, party size,
-duration, room count, date flexibility, and other descriptive fields are
-useful extraction data but do not affect completeness.
+`activities`, `special_requests`, and `traveler_names`. The `traveler_names`
+field is complete only when the required traveller profile(s) contain name,
+age, and gender. Groups of 8 or fewer need a complete profile for every
+traveller; groups larger than 8 need one complete representative profile.
+Gender is normalized to `male`, `female`, or `other`; “Prefer not to say” maps
+to `other`. Age and gender are not inferred. Budget, party size, duration, room
+count, date flexibility, and other descriptive fields do not affect
+completeness.
+
+An optional budget question is appended after required-field questions when
+there is no budget amount or range. It is not added to `missing_fields` and
+does not affect the completeness score. A supplied budget suppresses this
+question.
 
 `property_preferences` is an optional list for explicitly stated Travel for
 Work, Travel with Pets, Entire Apartment, and Couple Friendly preferences. It
@@ -645,6 +657,13 @@ details take precedence when stated. Unsupported local-transport or
 airport-transfer preferences are retained in `special_requests`. Dietary
 preferences are also retained there because the existing meal options encode
 meal times, not dietary types.
+
+Explicit answers such as “No special requests”, “No special requirements”,
+“Nothing additional”, and “nothing from my side” are complete and do not
+prompt for confirmation. If a dietary preference is included with “no other
+special requests”, preserve the dietary preference in `special_requests`; the
+combined dietary/no-other-requests answer remains pending confirmation. A
+missing special-request answer still generates a clarification question.
 
 A combined luxury hotels-and-resorts request without a hotel star rating
 normalizes to `Luxury Resort`; `property_type` retains `hotel+resort`. Other
@@ -675,21 +694,31 @@ classified as adults. A stated child without an age is retained with
 `age: null`. When explicit counts disagree, the composition is flagged with
 `traveller_count_review` and the response asks for confirmation.
 
+Each `traveler_details` item has `name`, `type`, `age`, and `gender`. Missing
+age or gender leaves `traveler_names` incomplete; the follow-up identifies
+which named traveller still needs which detail. Gender accepts `male`,
+`female`, or `other`; “Prefer not to say” is stored as `other`. Age is a
+non-negative integer up to 120. Neither age nor gender is inferred.
+
 The representative-only threshold is strictly greater than 8: groups of 8 or
-fewer require every traveller's name, while larger groups require one
-representative whose headcount includes them. An unnumbered group cue such as
+fewer require each traveller's name, age, and gender, while larger groups
+require one representative's complete profile whose headcount includes them.
+An unnumbered group cue such as
 “me (Harsh) and my friends” does not make Harsh the whole party; the count
 remains unknown until clarified. In `traveler_names` replies, a bare number or
 leading count (for example, `25` or `25, Harsh`) is interpreted as the total,
-not a name; `me` and `myself` are discarded as placeholders, and an existing
+not a name; number words and natural total-count phrasing are also understood.
+`me` and `myself` are discarded as placeholders, and an existing
 representative is retained. If no representative was provided, the service
-asks for one. Headcount fields accept positive integers without a 50-person
-ceiling. Per-person budget calculations use the full headcount, including the
-representative.
+asks for a name, age, and gender. Headcount fields accept positive integers
+without a 50-person ceiling. Per-person budget calculations use the full
+headcount, including the representative.
 
 Guide language or type is also evidence-bound: only the existing guide choices
-are emitted. A group tour coordinator is kept separate from tour-guide
-classification. Total budgets retain `amount` and expose a rounded,
+are emitted. In a `tour_guide` clarification, short replies such as “local”,
+“photography”, or “optional” map to the corresponding supported choice. A
+group tour coordinator is kept separate from tour-guide classification. Total
+budgets retain `amount` and expose a rounded,
 deterministic `per_person_amount`; explicitly per-person budgets are not
 divided again.
 

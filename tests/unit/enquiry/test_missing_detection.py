@@ -156,11 +156,11 @@ def test_empty_special_requests_are_missing():
     assert FIELD_SPECIAL_INSTRUCTIONS in detect_missing_fields(e)
 
 
-def test_explicit_no_special_requests_requires_confirmation():
+def test_explicit_no_special_requests_is_complete():
     e = EnquiryExtraction(
         requirements=EnquiryRequirements(special_requests="No special requests"),
     )
-    assert FIELD_SPECIAL_INSTRUCTIONS in detect_missing_fields(e)
+    assert FIELD_SPECIAL_INSTRUCTIONS not in detect_missing_fields(e)
 
 
 @pytest.mark.parametrize(
@@ -369,12 +369,30 @@ def test_clarifying_questions_skips_unknown_fields_but_asks_required_ones():
 
 def test_clarifying_questions_include_every_missing_required_field():
     qs = generate_clarifying_questions([FIELD_DESTINATION, FIELD_BUDGET, FIELD_ACCOMMODATION])
-    assert [question.field for question in qs] == [FIELD_DESTINATION, FIELD_ACCOMMODATION]
+    assert [question.field for question in qs] == [
+        FIELD_DESTINATION,
+        FIELD_ACCOMMODATION,
+        FIELD_BUDGET,
+    ]
 
 
 def test_clarifying_questions_include_recommendations_after_required_fields():
     qs = generate_clarifying_questions([FIELD_BUDGET, FIELD_ACCOMMODATION])
-    assert [question.field for question in qs] == [FIELD_ACCOMMODATION]
+    assert [question.field for question in qs] == [FIELD_ACCOMMODATION, FIELD_BUDGET]
+
+
+def test_unknown_budget_is_asked_but_provided_budget_is_not():
+    unknown_budget_questions = generate_clarifying_questions(
+        [],
+        EnquiryExtraction(budget=EnquiryBudget()),
+    )
+    provided_budget_questions = generate_clarifying_questions(
+        [],
+        EnquiryExtraction(budget=EnquiryBudget(amount=50000)),
+    )
+
+    assert [question.field for question in unknown_budget_questions] == [FIELD_BUDGET]
+    assert provided_budget_questions == []
 
 
 def test_clarifying_questions_empty_input():

@@ -433,7 +433,10 @@ def test_completeness_score_partial(patch_gateway, mock_gateway):
     assert 0.0 < r.completeness < 1.0
 
 
-def test_completeness_and_questions_use_required_fields_only(patch_gateway, mock_gateway):
+def test_missing_budget_is_asked_without_affecting_completeness(
+    patch_gateway,
+    mock_gateway,
+):
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
         destination="Manali",
         travelers=2,
@@ -445,6 +448,7 @@ def test_completeness_and_questions_use_required_fields_only(patch_gateway, mock
     assert {question.field for question in result.clarifying_questions} == {
         "travel_date", "travel_date_end", "accommodation", "transport",
         "meals", "tour_guide", "activities", "special_requests", "traveler_names",
+        "budget",
     }
 
 
@@ -1301,20 +1305,6 @@ def test_explicit_local_tour_guide_preserves_guide_type(patch_gateway, mock_gate
     assert "tour_guide" not in result.missing_fields
 
 
-def test_explicit_no_special_requirements_requires_confirmation(
-    patch_gateway,
-    mock_gateway,
-):
-    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
-        requirements=EnquiryRequirements(special_requests="No special requests"),
-    )
-
-    result = svc.understand("No special requirements")
-
-    assert result.extraction.requirements.special_requests == "No special requests"
-    assert "special_requests" in result.missing_fields
-
-
 @pytest.mark.parametrize(
     ("message", "guide"),
     [
@@ -1384,6 +1374,88 @@ def test_guide_selection_supplied_in_follow_up(patch_gateway, mock_gateway):
 
     assert result.extraction.requirements.tour_guide == TourGuide.PHOTOGRAPHY
     assert "tour_guide" not in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("reply", "guide"),
+    [
+        ("local", TourGuide.LOCAL_LANGUAGE),
+        ("local language", TourGuide.LOCAL_LANGUAGE),
+        ("English", TourGuide.ENGLISH),
+        ("photography", TourGuide.PHOTOGRAPHY),
+        ("adventure", TourGuide.ADVENTURE),
+        ("optional", TourGuide.OPTIONAL),
+    ],
+)
+def test_short_guide_selection_supplied_in_follow_up(
+    patch_gateway,
+    mock_gateway,
+    reply,
+    guide,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(
+        reply,
+        previous_extraction=EnquiryExtraction(),
+        clarification_field="tour_guide",
+    )
+
+    assert result.extraction.requirements.tour_guide == guide
+    assert "tour_guide" not in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected_count"),
+    [
+        ("thirty", 30),
+        ("thirty-five", 35),
+        ("in total the traveller count is 30", 30),
+        ("total travel count is thirty", 30),
+    ],
+)
+def test_traveler_count_clarification_accepts_words_and_natural_phrasing(
+    patch_gateway,
+    mock_gateway,
+    reply,
+    expected_count,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=1,
+        adults=1,
+        seniors=0,
+    )
+
+    result = svc.understand(
+        reply,
+        previous_extraction=EnquiryExtraction(),
+        clarification_field="traveler_names",
+    )
+
+    assert result.extraction.travelers == expected_count
+    assert result.extraction.adults == expected_count
+    assert "traveler_names" in result.missing_fields
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_count"),
+    [
+        ("There are thirty travellers.", 30),
+        ("In total, the traveller count is thirty-five.", 35),
+    ],
+)
+def test_initial_traveler_count_accepts_words(
+    patch_gateway,
+    mock_gateway,
+    message,
+    expected_count,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand(message)
+
+    assert result.extraction.travelers == expected_count
+    assert result.extraction.adults == expected_count
 
 
 def test_two_named_adults_complete_traveler_names(patch_gateway, mock_gateway):
@@ -1847,9 +1919,10 @@ def test_meal_clarification_replaces_meals_and_preserves_other_fields(
         "No special requests.",
         "Nothing additional.",
         "No specific instructions.",
+        "Special requests are nothing from my side yet.",
     ],
 )
-def test_explicit_negative_special_request_answers_require_confirmation(
+def test_explicit_negative_special_request_answers_are_complete(
     patch_gateway,
     mock_gateway,
     message,
@@ -1859,15 +1932,7 @@ def test_explicit_negative_special_request_answers_require_confirmation(
     result = svc.understand(message)
 
     assert result.extraction.requirements.special_requests == "No special requests"
-    assert "special_requests" in result.missing_fields
-    question = next(
-        question
-        for question in result.clarifying_questions
-        if question.field == "special_requests"
-    )
-    assert question.question == (
-        "Please confirm that you have no special requirements or travel instructions."
-    )
+    assert "special_requests" not in result.missing_fields
 
 
 def test_explicit_special_request_is_complete(patch_gateway, mock_gateway):
