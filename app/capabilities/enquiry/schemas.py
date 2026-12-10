@@ -52,10 +52,12 @@ class Child(BaseModel):
 
 
 class TravelerDetail(BaseModel):
-    """A named traveller, parallel to the existing child age representation."""
+    """A traveller's identity and required demographic details."""
 
     name: str = Field(..., min_length=1)
     type: Literal["adult", "child", "senior"]
+    age: int | None = Field(default=None, ge=0, le=120)
+    gender: Literal["male", "female", "other"] | None = None
 
     @field_validator("name")
     @classmethod
@@ -64,6 +66,24 @@ class TravelerDetail(BaseModel):
         if not normalized:
             raise ValueError("traveller name must not be blank")
         return normalized
+
+    @field_validator("gender", mode="before")
+    @classmethod
+    def normalize_gender(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            normalized = value.strip().casefold()
+            if normalized in {"male", "female", "other"}:
+                return normalized
+            if normalized in {"prefer not to say", "prefer not to disclose"}:
+                return "other"
+
+        logger.warning(
+            "Unsupported traveller gender omitted from enquiry extraction",
+            extra={"event": "enquiry_traveler_gender_invalid"},
+        )
+        return None
 
 
 class EnquiryRequirements(BaseModel):

@@ -268,7 +268,7 @@ flow below for payload examples and the client-managed alternative.
     {"field": "accommodation", "question": "Please choose an accommodation option: 3-Star Hotel, 4-Star Hotel, 5-Star Hotel, Luxury Resort, Houseboat, Homestay, or Villa."},
     {"field": "meals", "question": "Which meal option would you prefer: Breakfast, Lunch, Dinner, or All Meals?"},
     {"field": "tour_guide", "question": "Which type of tour guide would you prefer: English Speaking Guide, Local Language Guide, Photography Guide, Adventure Guide, or Optional?"},
-    {"field": "traveler_names", "question": "Please provide the names of the three adults."}
+    {"field": "traveler_names", "question": "Please provide each traveller's name, age, and gender (Male, Female, or Other)."}
   ],
   "completeness": 0.6,
   "provider": "groq",
@@ -285,9 +285,19 @@ The public response contract is locked by
 
 Completeness is calculated from ten required answers: destination, travel start
 date, travel end date, accommodation, transport, meals, tour guide, activities,
-special requests, and names for every traveller. It is
+special requests, and complete traveller profiles (name, age, and gender). For
+groups larger than 8, one representative's complete profile is required; groups
+of 8 or fewer require a profile for every traveller. It is
 `completed_required_fields / 10`, rounded to four decimal places. Budget,
 traveller count, duration, rooms, and flexibility do not affect this score.
+
+An unprovided budget is asked as an optional follow-up after required-field
+questions. It is not added to `missing_fields` and does not affect completeness.
+Explicit answers such as "No special requests", "No special requirements",
+"Nothing additional", and "nothing from my side" are complete. A dietary
+preference with no meal timing still requires a meal choice, and an answer
+combining a dietary preference with "no other special requests" may require
+confirmation.
 
 Unsupported negative or preference wording is preserved in `special_requests`
 without creating categorical values. A no-guide preference maps to the
@@ -308,14 +318,15 @@ the traveller's answer in `message`, the same `enquiry_id`, and the exact
 For example, if the response includes:
 
 ```json
-{"field": "traveler_names", "question": "Please provide the names of the three adults."}
+{"field": "traveler_names", "question": "Please provide each traveller's name, age, and gender (Male, Female, or Other)."}
 ```
 
-and the user answers “Rahul, Priya and Aarav”, send:
+and the user answers “Rahul (adult, 34, male), Priya (adult, 32, female), and
+Aarav (child, 8, male)”, send:
 
 ```json
 {
-  "message": "Rahul, Priya and Aarav",
+  "message": "Rahul (adult, 34, male), Priya (adult, 32, female), Aarav (child, 8, male)",
   "enquiry_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "clarification_field": "traveler_names"
 }
@@ -356,12 +367,20 @@ follow-ups. Responses from different sessions and clarification fields are
 isolated in the response cache.
 
 For groups larger than 8, the total still includes every traveller, but only
-one representative's name is required; groups of 8 or fewer require every
-traveller's name. If the count is unknown, provide the names to infer it when
-there are no unnamed companions, or answer with a count such as `25` or
-`25, Harsh`. `me` and `myself` are not names, and a count-only answer retains
-an already recorded representative; if none is recorded, the service asks for
-one.
+one representative's name, age, and gender are required; groups of 8 or fewer
+require every traveller's name, age, and gender. Gender values are `male`,
+`female`, or `other`; “Prefer not to say” is normalized to `other`. Age is an
+integer from 0 to 120, and age and gender are not inferred. If the count is
+unknown, provide the profiles to infer it when there are no unnamed companions,
+or answer with a count such as `25` or `25, Harsh`. Number words and natural
+phrasings such as “thirty-five travellers” or “the total traveller count is
+thirty” are also understood.
+`me` and `myself` are not names, and a count-only answer retains an already
+recorded representative; if none is recorded, the service asks for a complete
+representative profile.
+
+When answering a tour-guide question, short choices such as “local”,
+“photography”, or “optional” map to the corresponding supported guide option.
 Traveller totals have no 50-person schema ceiling, and the per-person budget
 uses the full total.
 
@@ -505,9 +524,13 @@ Missing fields are calculated deterministically.
 
 The ten required fields are `destination`, `travel_date`,
 `travel_date_end`, `accommodation`, `transport`, `meals`, `tour_guide`,
-`activities`, `special_requests`, and `traveler_names`. Every missing required
-field receives one clarifying question. Budget, travellers, duration, rooms,
-flexibility, and description remain optional extraction data.
+`activities`, `special_requests`, and `traveler_names`. The last field is
+complete only when the required traveller profile(s) include name, age, and
+gender. Every missing required field receives one clarifying question. An
+additional budget question is asked after required fields when no budget amount
+or range is available, but budget remains optional extraction data and is not
+included in `missing_fields` or the completeness score. Travellers, duration,
+rooms, flexibility, and description also remain optional extraction data.
 
 `completeness` measures required-field coverage, not extraction accuracy. It
 is `completed_required_fields / 10`; a value of `1.0` means all ten required
@@ -515,16 +538,21 @@ answers are present.
 
 Traveller totals are reconciled from explicit group, adult, child, and senior
 counts. When no child or senior category is stated, identified travellers are
-classified as adults. Child ages remain null when unstated. Conflicting totals
-are flagged for confirmation with `traveller_count_review`.
+classified as adults. `traveler_details` contains `name`, `type`, `age`, and
+`gender`; age and gender are required for completeness and are never invented.
+Gender is normalized to `male`, `female`, or `other`, with “Prefer not to say”
+mapped to `other`. Child ages in the separate `children` summary remain null
+when unstated. Conflicting totals are flagged for confirmation with
+`traveller_count_review`.
 
 The representative-only rule applies when `travelers > 8`; exactly 8 still
-requires all names. For an unnumbered group with unnamed companions (for
-example, “me (Harsh) and my friends”), the named person is not assumed to be the
-whole party. Clarification replies treat a bare or leading number as the total,
-not as a name; `me`/`myself` are not traveller names. Explicit headcounts,
-including totals above 50, are accepted, and a total budget's per-person amount
-is recalculated using the full headcount.
+requires every traveller's complete profile. For an unnumbered group with
+unnamed companions (for example, “me (Harsh) and my friends”), the named person
+is not assumed to be the whole party. Clarification replies treat a bare or
+leading number as the total, not as a name; `me`/`myself` are not traveller
+names. Explicit headcounts, including totals above 50, are accepted, including
+number-word forms and natural-language total-count phrasing. A total budget's
+per-person amount is recalculated using the full headcount.
 
 Potentially incompatible activity/destination pairs are retained exactly as
 requested and marked with `activity_destination_review` for downstream review.
