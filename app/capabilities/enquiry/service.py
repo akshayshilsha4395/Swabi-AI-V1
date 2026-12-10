@@ -133,6 +133,7 @@ _ROOM_COUNT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _NUMBER_WORDS = {
+    "zero": 0,
     "one": 1,
     "two": 2,
     "three": 3,
@@ -143,7 +144,61 @@ _NUMBER_WORDS = {
     "eight": 8,
     "nine": 9,
     "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
 }
+_COUNT_UNDER_100_PATTERN = (
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)"
+)
+_COUNT_WORD_PATTERN = (
+    rf"(?:{_COUNT_UNDER_100_PATTERN}|"
+    rf"(?:one|two|three|four|five|six|seven|eight|nine)\s+hundred"
+    rf"(?:\s+(?:and\s+)?{_COUNT_UNDER_100_PATTERN})?)"
+)
+_COUNT_TOKEN_PATTERN = (
+    rf"(?:\d+|couple|pair|(?:a\s+)?dozen|{_COUNT_WORD_PATTERN})"
+)
+
+
+def _parse_count(value: str) -> int:
+    """Parse a numeric or English cardinal count (up to 999)."""
+    normalized = value.casefold().replace("-", " ").strip()
+    if normalized.isdigit():
+        return int(normalized)
+    if normalized in {"couple", "pair"}:
+        return 2
+    if normalized in {"dozen", "a dozen"}:
+        return 12
+
+    total = 0
+    current = 0
+    for word in normalized.split():
+        if word == "and":
+            continue
+        if word == "hundred":
+            total += max(current, 1) * 100
+            current = 0
+        else:
+            current += _NUMBER_WORDS[word]
+    return total + current
 
 
 _QUESTION_TEMPLATES: dict[str, str] = {
@@ -173,7 +228,6 @@ _NEGATIVE_CONFIRMATION_TEMPLATES: dict[str, str] = {
     FIELD_TRANSPORT: "Please confirm that you do not require transportation for this trip.",
     FIELD_MEALS: "Please confirm that you do not require any meal arrangement.",
     FIELD_TOUR_GUIDE: "Please confirm that you would prefer to travel without a tour guide.",
-    FIELD_SPECIAL_INSTRUCTIONS: "Please confirm that you have no special requirements or travel instructions.",
 }
 
 
@@ -680,7 +734,12 @@ def _preserve_extraction_details(extraction: EnquiryExtraction) -> None:
     extraction.description = summary
 
 
-def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) -> None:
+def _apply_semantic_preservation(
+    message: str,
+    extraction: EnquiryExtraction,
+    *,
+    clarification_fields: list[str] | None = None,
+) -> None:
     """Preserve high-signal trip intent and experience details in existing fields."""
     normalized = message.casefold()
     req = extraction.requirements
@@ -700,7 +759,7 @@ def _apply_semantic_preservation(message: str, extraction: EnquiryExtraction) ->
     _preserve_extraction_details(extraction)
     _apply_explicit_negative_preferences(message, extraction)
     _preserve_vegetarian_meals(message, extraction)
-    _validate_tour_guide_evidence(message, extraction)
+    _validate_tour_guide_evidence(message, extraction, clarification_fields)
     if villa_in_special_request:
         villa_request = (
             "Private villa with a swimming pool"
@@ -1254,7 +1313,11 @@ def _canonicalize_activities(activities: list[str]) -> list[str]:
     return canonical
 
 
-def _validate_tour_guide_evidence(message: str, extraction: EnquiryExtraction) -> None:
+def _validate_tour_guide_evidence(
+    message: str,
+    extraction: EnquiryExtraction,
+    clarification_fields: list[str] | None = None,
+) -> None:
     """Keep only an explicitly supported frontend guide selection."""
     req = extraction.requirements
     normalized = message.casefold()
@@ -1278,6 +1341,23 @@ def _validate_tour_guide_evidence(message: str, extraction: EnquiryExtraction) -
     if explicitly_no_guide:
         req.tour_guide = TourGuide.OPTIONAL
         return
+    if (
+        clarification_fields is not None
+        and FIELD_TOUR_GUIDE in clarification_fields
+    ):
+        short_answer = normalized.strip(" .!?")
+        short_selections = {
+            "english": TourGuide.ENGLISH,
+            "english speaking": TourGuide.ENGLISH,
+            "local": TourGuide.LOCAL_LANGUAGE,
+            "local language": TourGuide.LOCAL_LANGUAGE,
+            "photography": TourGuide.PHOTOGRAPHY,
+            "adventure": TourGuide.ADVENTURE,
+            "optional": TourGuide.OPTIONAL,
+        }
+        if short_answer in short_selections:
+            req.tour_guide = short_selections[short_answer]
+            return
     if not mentions_guide and not re.fullmatch(r"\s*optional\s*[.!]?\s*", normalized):
         req.tour_guide = None
         return
@@ -1367,7 +1447,10 @@ def _apply_explicit_negative_preferences(message: str, extraction: EnquiryExtrac
         r"\b(?:no|none|without)\s+(?:special\s+)?(?:requests?|requirements?|instructions?)\b"
         r"|\bno\s+special\s+(?:requirements?|instructions?)\b"
         r"|\bno\s+specific\s+(?:requirements?|instructions?)\b"
-        r"|\bnothing\s+additional\b",
+        r"|\bnothing\s+additional\b"
+        r"|\bspecial\s+requests?\b[^.!?]{0,80}\b(?:nothing|none)\b"
+        r"|\bnothing\s+(?:from\s+my\s+side|on\s+my\s+side)\b"
+        r"[^.!?]{0,80}\bspecial\s+requests?\b",
         normalized,
     ):
         req.special_requests = "No special requests"
@@ -1672,13 +1755,13 @@ def _clarification_traveler_count(
     message: str,
     clarification_fields: list[str] | None,
 ) -> int | None:
-    if clarification_fields is None or FIELD_TRAVELER_NAMES not in clarification_fields:
+    if clarification_fields is None or not {
+        FIELD_TRAVELER_NAMES,
+        FIELD_TRAVELERS,
+    }.intersection(clarification_fields):
         return None
 
-    count_token = (
-        r"(?P<count>\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
-        r"couple|pair)"
-    )
+    count_token = rf"(?P<count>{_COUNT_TOKEN_PATTERN})"
     leading_count = re.fullmatch(
         rf"\s*{count_token}\s*(?:[,;:/|–-]\s*.+)?\s*",
         message,
@@ -1690,6 +1773,10 @@ def _clarification_traveler_count(
         re.IGNORECASE,
     )
     labeled_patterns = (
+        rf"\b(?:in\s+)?total(?:\s*,?\s+the)?\s+"
+        rf"(?:(?:number\s+of\s+)?(?:travellers?|travelers?|people)|"
+        rf"travel(?:ler|er)?\s+count)(?:\s+count)?\s*(?::|=|is|are)?\s*"
+        rf"{count_token}\b",
         rf"\b(?:total(?:\s+(?:headcount|travellers?|travelers?|people))?|headcount)"
         rf"\s*(?::|=|is)?\s*{count_token}\b",
         rf"\b(?:group|party|family)\s+of\s+{count_token}\b",
@@ -1710,13 +1797,7 @@ def _clarification_traveler_count(
     if match is None:
         return None
 
-    value = match.group("count").casefold()
-    if value.isdigit():
-        count = int(value)
-    elif value in {"couple", "pair"}:
-        count = 2
-    else:
-        count = _NUMBER_WORDS[value]
+    count = _parse_count(match.group("count"))
     return count if count >= 1 else None
 
 
@@ -1749,6 +1830,15 @@ def _remove_non_name_clarification_entries(
                 name,
                 re.IGNORECASE,
             )
+            or (
+                has_headcount
+                and re.fullmatch(
+                    rf"{_COUNT_TOKEN_PATTERN}"
+                    r"(?:\s+(?:travellers?|travelers?|people|persons?))?",
+                    name,
+                    re.IGNORECASE,
+                )
+            )
         ):
             continue
         detail.name = name
@@ -1763,19 +1853,13 @@ def _apply_traveler_consistency(
     clarification_fields: list[str] | None = None,
 ) -> None:
     """Reconcile totals and category counts without hiding contradictory evidence."""
-    number_pattern = (
-        r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|couple|pair"
-    )
+    number_pattern = rf"{_COUNT_TOKEN_PATTERN}|a|an"
 
     def number(value: str) -> int:
         normalized = value.casefold()
-        if normalized.isdigit():
-            return int(normalized)
         if normalized in {"a", "an"}:
             return 1
-        if normalized in {"couple", "pair"}:
-            return 2
-        return _NUMBER_WORDS[normalized]
+        return _parse_count(normalized)
 
     adult_match = re.search(
         rf"\b(?P<count>{number_pattern})\s+adults?\b",
@@ -1797,7 +1881,7 @@ def _apply_traveler_consistency(
     senior_relation_match = re.search(
         rf"\b(?P<count>{number_pattern})\s+(?:travellers?|travelers?|people|members?)\s+"
         r"(?:is|are)\s+(?:a\s+)?senior(?:\s+citizen)?\b(?![- ]friendly)"
-        r"|\b(?P<included_count>\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+        rf"|\b(?P<included_count>{number_pattern})"
         r"\s+adults?\s*,?\s+including\s+(?:a\s+)?senior(?:\s+citizen)?\b"
         r"(?![- ]friendly)",
         message,
@@ -1839,7 +1923,11 @@ def _apply_traveler_consistency(
         rf"team\s+members?|family\s+members?)\b"
         rf"(?!\s+(?:is|are)\s+(?:a\s+)?senior)"
         rf"|\b(?:we\s+are|there\s+are)\s+(?P<stated>{number_pattern})\s+of\s+us\b"
-        rf"|\b(?:a\s+)?total\s+of\s+(?P<total>{number_pattern})\b",
+        rf"|\b(?:a\s+)?total\s+of\s+(?P<total>{number_pattern})\b"
+        rf"|\b(?:in\s+)?total(?:\s*,?\s+the)?\s+"
+        rf"(?:(?:number\s+of\s+)?(?:travellers?|travelers?|people)|"
+        rf"travel(?:ler|er)?\s+count)(?:\s+count)?\s*(?::|=|is|are)?\s*"
+        rf"(?P<total_count>{number_pattern})\b",
         message,
         re.IGNORECASE,
     )
@@ -1914,6 +2002,7 @@ def _apply_traveler_consistency(
             or total_match.group("plain")
             or total_match.group("stated")
             or total_match.group("total")
+            or total_match.group("total_count")
         )
 
     if (
@@ -2391,10 +2480,20 @@ def generate_clarifying_questions(
     missing: list[str],
     extraction: EnquiryExtraction | None = None,
 ) -> list[ClarificationQuestion]:
-    """Generate exactly one question for every missing required field."""
+    """Ask missing required fields, followed by budget when it is unknown."""
     missing_set = set(missing)
     required_missing = [field for field in REQUIRED_FIELDS if field in missing_set]
     fields_to_ask = required_missing
+    budget_is_unknown = extraction is not None and (
+        extraction.budget is None
+        or (
+            extraction.budget.amount is None
+            and extraction.budget_range_min is None
+            and extraction.budget_range_max is None
+        )
+    )
+    if FIELD_BUDGET in missing_set or budget_is_unknown:
+        fields_to_ask.append(FIELD_BUDGET)
 
     questions: list[ClarificationQuestion] = []
     for field in fields_to_ask:
@@ -2703,7 +2802,11 @@ def understand(
         clarification_fields=clarification_fields,
     )
     _apply_budget_fallback(message, extraction)
-    _apply_semantic_preservation(message, extraction)
+    _apply_semantic_preservation(
+        message,
+        extraction,
+        clarification_fields=clarification_fields,
+    )
     _apply_currency_hint(extraction, currency_hint)
     if previous_extraction is not None:
         extraction = _merge_with_previous(
