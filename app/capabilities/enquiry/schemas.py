@@ -48,7 +48,7 @@ class EnquiryBudget(BaseModel):
 class Child(BaseModel):
     """BRD CUST-ENQ-11. UI does not collect this today."""
 
-    age: int | None = Field(default=None, ge=0, le=17)
+    age: int | None = Field(default=None, ge=0, le=11)
 
 
 class TravelerDetail(BaseModel):

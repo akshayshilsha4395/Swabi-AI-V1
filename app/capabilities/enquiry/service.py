@@ -1864,6 +1864,16 @@ def _apply_traveler_consistency(
             return 1
         return _parse_count(normalized)
 
+    for detail in extraction.traveler_details:
+        if detail.age is not None:
+            detail.type = (
+                "child"
+                if detail.age <= 11
+                else "adult"
+                if detail.age <= 59
+                else "senior"
+            )
+
     adult_match = re.search(
         rf"\b(?P<count>{number_pattern})\s+adults?\b",
         message,
@@ -1948,23 +1958,35 @@ def _apply_traveler_consistency(
     explicit_child_count = number(child_match.group("count")) if child_match else None
     ages_match = re.search(
         r"\b(?:children?|kids?)\s+(?:aged?|ages?)\s+"
-        r"(?P<ages>\d{1,2}(?:\s*(?:,|and)\s*\d{1,2})*)",
+        r"(?P<ages>\d{1,3}(?:\s*(?:,|and)\s*\d{1,3})*)",
         message,
         re.IGNORECASE,
     )
-    ages = (
+    stated_ages = (
         [
             int(age)
-            for age in re.findall(r"\d{1,2}", ages_match.group("ages"))
-            if int(age) <= 17
+            for age in re.findall(r"\d{1,3}", ages_match.group("ages"))
+            if int(age) <= 120
         ]
         if ages_match
         else []
     )
-    if explicit_child_count is not None or ages:
-        child_count = explicit_child_count if explicit_child_count is not None else len(ages)
-        extraction.children = [Child(age=age) for age in ages[:child_count]]
-        extraction.children.extend(Child(age=None) for _ in range(child_count - len(ages)))
+    age_based_adults = sum(12 <= age <= 59 for age in stated_ages)
+    age_based_seniors = sum(age >= 60 for age in stated_ages)
+    child_ages = [age for age in stated_ages if age <= 11]
+    if explicit_child_count is not None or stated_ages:
+        unaged_child_count = max(
+            (explicit_child_count or 0) - len(stated_ages),
+            0,
+        )
+        extraction.children = [Child(age=age) for age in child_ages]
+        extraction.children.extend(Child(age=None) for _ in range(unaged_child_count))
+        if not extraction.traveler_details and stated_ages:
+            extraction.adults = (
+                number(adult_match.group("count")) + age_based_adults
+                if adult_match
+                else age_based_adults
+            )
     elif child_category_mentioned and not extraction.children:
         extraction.children = []
 
@@ -1986,14 +2008,16 @@ def _apply_traveler_consistency(
         extraction.seniors = number(
             senior_relation_match.group("count")
             or senior_relation_match.group("included_count")
-        )
+        ) + age_based_seniors
         if adult_match:
             extraction.adults = max(
                 number(adult_match.group("count")) - extraction.seniors,
                 0,
             )
     elif senior_match:
-        extraction.seniors = number(senior_match.group("count"))
+        extraction.seniors = number(senior_match.group("count")) + age_based_seniors
+    elif age_based_seniors:
+        extraction.seniors = age_based_seniors
     elif extraction.seniors is None and not senior_category_mentioned:
         extraction.seniors = 0
 
@@ -2042,7 +2066,7 @@ def _apply_traveler_consistency(
         and not re.search(r"\b(?:solo|alone|by myself)\b", message, re.IGNORECASE)
         and adult_match is None
         and explicit_child_count is None
-        and not ages
+        and not stated_ages
         and not senior_match
         and not senior_relation_match
         and not child_category_mentioned
@@ -2051,7 +2075,7 @@ def _apply_traveler_consistency(
 
     children_known = bool(
         explicit_child_count is not None
-        or ages
+        or stated_ages
         or extraction.children
         or not child_category_mentioned
     )
@@ -2157,6 +2181,30 @@ def _apply_traveler_consistency(
             flag
             for flag in extraction.flags
             if flag != EnquiryFlag.TRAVELLER_COUNT_REVIEW.value
+        ]
+
+    details = _valid_traveler_details(extraction)
+    if (
+        not group_count_unknown
+        and extraction.travelers is not None
+        and len(details) == extraction.travelers
+        and all(detail.age is not None for detail in details)
+    ):
+        existing_child_ages = [child.age for child in extraction.children]
+        child_details = [detail for detail in details if detail.type == "child"]
+        extraction.adults = sum(detail.type == "adult" for detail in details)
+        extraction.seniors = sum(detail.type == "senior" for detail in details)
+        extraction.children = [
+            Child(
+                age=(
+                    detail.age
+                    if detail.age is not None
+                    else existing_child_ages[index]
+                    if index < len(existing_child_ages)
+                    else None
+                )
+            )
+            for index, detail in enumerate(child_details)
         ]
 
 
@@ -2774,7 +2822,15 @@ def _merge_with_previous(
             consumed = consumed_names.get(name_key, 0)
             matches = existing_names.get(name_key, [])
             if consumed < len(matches):
-                merged.traveler_details[matches[consumed]] = detail
+                existing_detail = merged.traveler_details[matches[consumed]]
+                if detail.type:
+                    existing_detail.type = detail.type
+                if detail.age is not None:
+                    existing_detail.age = detail.age
+                if detail.gender is not None:
+                    existing_detail.gender = detail.gender
+                if not existing_detail.name or detail.name.strip():
+                    existing_detail.name = detail.name.strip()
             else:
                 existing_names.setdefault(name_key, []).append(len(merged.traveler_details))
                 merged.traveler_details.append(detail)

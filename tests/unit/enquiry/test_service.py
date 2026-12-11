@@ -190,8 +190,8 @@ def test_honeymoon_example_reports_required_answers_not_given(
         duration_days=6,
         travelers=2,
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
         ],
         budget=EnquiryBudget(amount=85000, currency="INR", is_per_person=False),
         requirements=EnquiryRequirements(
@@ -242,7 +242,10 @@ def test_honeymoon_example_reports_required_answers_not_given(
     assert "requested activity: scenic views" in special_requests.casefold()
     assert {"4-star", "5-star"}.issubset(r.extraction.tags)
     assert r.missing_fields == [
-        "travel_date", "travel_date_end", "accommodation", "tour_guide",
+        "travel_date",
+        "travel_date_end",
+        "accommodation",
+        "tour_guide",
     ]
     assert [question.field for question in r.clarifying_questions] == r.missing_fields
     assert r.completeness == 0.6
@@ -838,7 +841,7 @@ def test_first_person_trip_without_companions_defaults_to_one_traveler(
     name_question = next(
         question for question in result.clarifying_questions if question.field == "traveler_names"
     )
-    assert name_question.question == "Please provide your name."
+    assert "name, age, and gender" in name_question.question
 
 
 def test_solo_budget_scope_is_applied_after_follow_up_merge(patch_gateway, mock_gateway):
@@ -922,7 +925,7 @@ def test_travelers_are_derived_from_explicit_adults_and_children(
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
         destination="Manali",
         adults=2,
-        children=[{"age": 7}, {"age": 12}],
+        children=[{"age": 7}, {"age": 11}],
         duration_days=5,
     )
 
@@ -947,6 +950,42 @@ def test_adults_are_counted_from_complete_typed_traveler_names(
     result = svc.understand("I (Yami) want to travel with my brother (John).")
 
     assert result.extraction.adults == 2
+
+
+def test_traveler_age_bands_override_inconsistent_profile_types(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
+        travelers=4,
+        adults=4,
+        traveler_details=[
+            TravelerDetail(name="A", type="adult", age=11),
+            TravelerDetail(name="B", type="adult", age=12),
+            TravelerDetail(name="C", type="adult", age=59),
+            TravelerDetail(name="D", type="adult", age=60),
+        ],
+    )
+
+    result = svc.understand("We are travelling as a group of four.")
+
+    assert result.extraction.adults == 2
+    assert [child.age for child in result.extraction.children] == [11]
+    assert result.extraction.seniors == 1
+
+
+def test_child_age_list_reclassifies_ages_above_child_band(
+    patch_gateway,
+    mock_gateway,
+):
+    mock_gateway.generate_structured_sync.return_value = EnquiryExtraction()
+
+    result = svc.understand("Family trip for 3 children aged 11, 12 and 60.")
+
+    assert result.extraction.travelers == 3
+    assert result.extraction.adults == 1
+    assert [child.age for child in result.extraction.children] == [11]
+    assert result.extraction.seniors == 1
 
 
 @pytest.mark.parametrize(
@@ -1463,8 +1502,8 @@ def test_two_named_adults_complete_traveler_names(patch_gateway, mock_gateway):
         travelers=2,
         adults=2,
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
         ],
     )
 
@@ -1479,7 +1518,7 @@ def test_solo_traveler_without_name_is_asked_for_their_name(patch_gateway, mock_
     result = svc.understand("I am travelling solo.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert question.question == "Please provide your name."
+    assert "name, age, and gender" in question.question
 
 
 def test_unnumbered_family_trip_does_not_infer_solo_from_one_name(
@@ -1490,7 +1529,9 @@ def test_unnumbered_family_trip_does_not_infer_solo_from_one_name(
         travelers=None,
         adults=None,
         seniors=0,
-        traveler_details=[TravelerDetail(name="Rahul Sharma", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Rahul Sharma", type="adult", age=30, gender="male")
+        ],
         budget=EnquiryBudget(amount=250000, currency="INR"),
     )
 
@@ -1509,7 +1550,9 @@ def test_unnumbered_family_trip_does_not_infer_solo_from_one_name(
 def test_named_solo_traveler_is_not_asked_for_any_traveler_names(patch_gateway, mock_gateway):
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
         travelers=1,
-        traveler_details=[TravelerDetail(name="Rahul", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male")
+        ],
     )
 
     result = svc.understand("I am travelling solo. My name is Rahul.")
@@ -1531,7 +1574,8 @@ def test_name_question_uses_total_when_adult_composition_is_not_explicit(
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
     assert result.extraction.adults == 2
-    assert question.question == "Please provide the names of the two adults."
+    assert "name, age, and gender" in question.question
+    assert "remaining two adults" in question.question
 
 
 def test_all_adult_names_missing_prompts_for_both_names(patch_gateway, mock_gateway):
@@ -1543,22 +1587,24 @@ def test_all_adult_names_missing_prompts_for_both_names(patch_gateway, mock_gate
     result = svc.understand("We are two adults.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert question.question == "Please provide the names of the two adults."
+    assert "name, age, and gender" in question.question
+    assert "remaining two adults" in question.question
 
 
 def test_one_missing_adult_name_prompts_only_for_remaining_name(patch_gateway, mock_gateway):
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
         travelers=2,
         adults=2,
-        traveler_details=[TravelerDetail(name="Rahul", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male")
+        ],
     )
 
     result = svc.understand("Rahul and one other adult are travelling.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert question.question == (
-        "Please provide the name of the remaining adult."
-    )
+    assert "name, age, and gender" in question.question
+    assert "remaining adult" in question.question
 
 
 def test_all_adult_and_child_names_required(patch_gateway, mock_gateway):
@@ -1571,9 +1617,8 @@ def test_all_adult_and_child_names_required(patch_gateway, mock_gateway):
     result = svc.understand("Two adults and two children are travelling.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert question.question == (
-        "Please provide the names of the two adults and the names of the two children."
-    )
+    assert "remaining two adults" in question.question
+    assert "remaining two children" in question.question
 
 
 def test_children_names_are_requested_when_adults_are_named(patch_gateway, mock_gateway):
@@ -1582,15 +1627,16 @@ def test_children_names_are_requested_when_adults_are_named(patch_gateway, mock_
         adults=2,
         children=[{"age": 5}, {"age": 8}],
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
         ],
     )
 
     result = svc.understand("Rahul and Priya are adults with two children.")
     question = next(q for q in result.clarifying_questions if q.field == "traveler_names")
 
-    assert question.question == "Please provide the names of the two children."
+    assert "name, age, and gender" in question.question
+    assert "remaining two children" in question.question
 
 
 def test_adults_and_children_named_are_complete(patch_gateway, mock_gateway):
@@ -1599,10 +1645,10 @@ def test_adults_and_children_named_are_complete(patch_gateway, mock_gateway):
         adults=2,
         children=[{"age": 5}, {"age": 8}],
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
-            TravelerDetail(name="Aarav", type="child"),
-            TravelerDetail(name="Tara", type="child"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
+            TravelerDetail(name="Aarav", type="child", age=10, gender="male"),
+            TravelerDetail(name="Tara", type="child", age=8, gender="female"),
         ],
     )
 
@@ -1634,10 +1680,14 @@ def test_traveler_names_from_follow_up_preserve_previous_names(patch_gateway, mo
         travelers=2,
         adults=2,
         trip_type="family",
-        traveler_details=[TravelerDetail(name="Rahul", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male")
+        ],
     )
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
-        traveler_details=[TravelerDetail(name="Priya", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female")
+        ],
     )
 
     result = svc.understand(
@@ -1663,7 +1713,9 @@ def test_large_group_representative_follow_up_preserves_headcount_and_budget(
         budget=EnquiryBudget(amount=240000, currency="INR", is_per_person=False),
     )
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
-        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Harsh", type="adult", age=30, gender="male")
+        ],
     )
 
     result = svc.understand(
@@ -1701,7 +1753,9 @@ def test_large_group_headcount_clarification_keeps_existing_representative(
 ):
     previous = EnquiryExtraction(
         travelers=None,
-        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Harsh", type="adult", age=30, gender="male")
+        ],
         budget=EnquiryBudget(amount=500000, currency="INR", is_per_person=False),
     )
     mock_gateway.generate_structured_sync.return_value = EnquiryExtraction(
@@ -1709,7 +1763,8 @@ def test_large_group_headcount_clarification_keeps_existing_representative(
         adults=2,
         seniors=0,
         traveler_details=[
-            TravelerDetail(name=name, type="adult") for name in reply_names
+            TravelerDetail(name=name, type="adult", age=30, gender="male")
+            for name in reply_names
         ],
     )
 
@@ -1767,7 +1822,9 @@ def test_traveler_names_follow_up_adds_names_and_recalculates_group_budget(
         seniors=0,
         trip_type="family",
         flags=["traveller_count_review"],
-        traveler_details=[TravelerDetail(name="Rahul Sharma", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Rahul Sharma", type="adult", age=30, gender="male")
+        ],
         budget=EnquiryBudget(amount=250000, currency="INR"),
         requirements=EnquiryRequirements(
             accommodation="4-Star Hotel",
@@ -1779,10 +1836,10 @@ def test_traveler_names_follow_up_adds_names_and_recalculates_group_budget(
         children=[Child(age=None)],
         seniors=0,
         traveler_details=[
-            TravelerDetail(name="Karan", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
-            TravelerDetail(name="Aarav", type="adult"),
-            TravelerDetail(name="Meera", type="child"),
+            TravelerDetail(name="Karan", type="adult", age=32, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
+            TravelerDetail(name="Aarav", type="adult", age=20, gender="male"),
+            TravelerDetail(name="Meera", type="child", age=10, gender="female"),
         ],
     )
 

@@ -35,9 +35,9 @@ def test_extracts_destination_and_duration():
 def test_extracts_family_with_children():
     r = understand("5-day family trip to Manali for 2 adults and two children aged 7 and 12.")
     e = r.extraction
-    assert e.travelers == 4 or (e.adults == 2 and len(e.children) == 2)
-    assert e.adults == 2
-    assert [c.age for c in e.children] == [7, 12]
+    assert e.travelers == 4
+    assert e.adults == 3
+    assert [c.age for c in e.children] == [7]
     assert e.trip_type == "family"
 
 

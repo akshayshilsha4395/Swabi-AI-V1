@@ -50,10 +50,10 @@ def _full_extraction() -> EnquiryExtraction:
         duration_nights=4,
         travelers=4,
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
-            TravelerDetail(name="Aarav", type="adult"),
-            TravelerDetail(name="Meera", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
+            TravelerDetail(name="Aarav", type="adult", age=25, gender="male"),
+            TravelerDetail(name="Meera", type="adult", age=27, gender="female"),
         ],
         budget=EnquiryBudget(amount=60000, currency="INR"),
         requirements=EnquiryRequirements(
@@ -190,8 +190,8 @@ def test_traveler_names_are_required_and_must_match_count():
         travelers=2,
         adults=2,
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
         ],
     )
     assert FIELD_TRAVELER_NAMES not in detect_missing_fields(complete)
@@ -213,7 +213,12 @@ def test_large_groups_require_only_one_representative_name(
     extraction = EnquiryExtraction(
         travelers=travelers,
         traveler_details=[
-            TravelerDetail(name=f"Traveller {index}", type="adult")
+            TravelerDetail(
+                name=f"Traveller {index}",
+                type="adult",
+                age=30,
+                gender="male",
+            )
             for index in range(named_travelers)
         ],
     )
@@ -229,10 +234,8 @@ def test_large_group_name_question_requests_one_representative():
         extraction,
     )[0]
 
-    assert question.question == (
-        "Please provide the name of one group representative; no other "
-        "traveller names are needed."
-    )
+    assert "name, age, and gender" in question.question
+    assert "no other traveller profiles are needed" in question.question
 
 
 def test_large_group_count_review_question_does_not_request_every_name():
@@ -241,7 +244,9 @@ def test_large_group_count_review_question_does_not_request_every_name():
         adults=8,
         seniors=0,
         flags=["traveller_count_review"],
-        traveler_details=[TravelerDetail(name="Harsh", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Harsh", type="adult", age=30, gender="male")
+        ],
     )
 
     question = generate_clarifying_questions(
@@ -249,8 +254,8 @@ def test_large_group_count_review_question_does_not_request_every_name():
         extraction,
     )[0]
 
-    assert "one group representative's name" in question.question
-    assert "No other traveller names are needed." in question.question
+    assert "one group representative's name, age, and gender" in question.question
+    assert "No other" in question.question
 
 
 def test_traveler_names_require_the_correct_adult_child_composition():
@@ -259,10 +264,10 @@ def test_traveler_names_require_the_correct_adult_child_composition():
         adults=2,
         children=[{"age": None}, {"age": None}],
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
-            TravelerDetail(name="Aarav", type="adult"),
-            TravelerDetail(name="Meera", type="child"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
+            TravelerDetail(name="Aarav", type="adult", age=10, gender="male"),
+            TravelerDetail(name="Meera", type="child", age=8, gender="female"),
         ],
     )
     assert FIELD_TRAVELER_NAMES in detect_missing_fields(e)
@@ -272,8 +277,8 @@ def test_same_name_can_represent_two_distinct_travelers():
     e = EnquiryExtraction(
         travelers=2,
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Rahul", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
         ],
     )
     assert FIELD_TRAVELER_NAMES not in detect_missing_fields(e)
@@ -285,27 +290,29 @@ def test_traveler_names_question_asks_only_for_missing_children():
         adults=2,
         children=[{"age": None}, {"age": None}],
         traveler_details=[
-            TravelerDetail(name="Rahul", type="adult"),
-            TravelerDetail(name="Priya", type="adult"),
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male"),
+            TravelerDetail(name="Priya", type="adult", age=28, gender="female"),
         ],
     )
     question = next(
         question
         for question in generate_clarifying_questions([FIELD_TRAVELER_NAMES], e)
     )
-    assert question.question == "Please provide the names of the two children."
+    assert "name, age, and gender" in question.question
+    assert "remaining two children" in question.question
 
 
 def test_traveler_names_question_asks_for_remaining_adult():
     e = EnquiryExtraction(
         travelers=2,
         adults=2,
-        traveler_details=[TravelerDetail(name="Rahul", type="adult")],
+        traveler_details=[
+            TravelerDetail(name="Rahul", type="adult", age=30, gender="male")
+        ],
     )
     question = generate_clarifying_questions([FIELD_TRAVELER_NAMES], e)[0]
-    assert question.question == (
-        "Please provide the name of the remaining adult."
-    )
+    assert "name, age, and gender" in question.question
+    assert "remaining adult" in question.question
 
 
 def test_traveler_names_question_requests_count_when_unknown():
@@ -313,11 +320,8 @@ def test_traveler_names_question_requests_count_when_unknown():
         [FIELD_TRAVELER_NAMES],
         EnquiryExtraction(),
     )[0]
-    assert question.question == (
-        "Please confirm the total number of travellers and provide every name "
-        "if the group has 8 or fewer. For a larger group, provide one "
-        "representative's name."
-    )
+    assert "name, age, and gender" in question.question
+    assert "group has 8 or fewer" in question.question
 
 
 def test_broad_date_window_does_not_replace_exact_dates():

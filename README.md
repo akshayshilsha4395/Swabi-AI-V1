@@ -988,6 +988,7 @@ Endpoints:
 The direct-call examples below use `AI_AUTH_MODE=legacy_service_token`.
 In gateway mode, call through NestJS using the signed headers documented in
 [`docs/auth_gateway_contract.md`](docs/auth_gateway_contract.md).
+Enquiry traveller categories use these age bands: child 0-11, adult 12-59, senior 60+.
 
 ```bash
 curl http://localhost:8000/health
@@ -1000,7 +1001,7 @@ curl -X POST http://localhost:8000/api/v1/validate-message \
 curl -X POST http://localhost:8000/api/v1/enquiry/understand \
   -H "Authorization: Bearer $GUARDRAIL_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"message":"5-day family trip to Manali in December for 2 adults and two children aged 7 and 12."}'
+  -d '{"message":"5-day family trip to Manali in December for 2 adults and two children aged 7 and 11."}'
 ```
 
 ---

@@ -28,12 +28,12 @@ def test_child_age_optional():
     assert c.age is None
 
 
-@pytest.mark.parametrize("age", [0, 7, 12, 17])
+@pytest.mark.parametrize("age", [0, 7, 11])
 def test_child_age_in_range(age):
     assert Child(age=age).age == age
 
 
-@pytest.mark.parametrize("age", [-1, 18, 100])
+@pytest.mark.parametrize("age", [-1, 12, 100])
 def test_child_age_out_of_range(age):
     with pytest.raises(ValidationError):
         Child(age=age)
@@ -177,7 +177,7 @@ def test_extraction_traveler_count_accepts_large_groups_and_rejects_zero():
 
 
 def test_extraction_accepts_children_with_ages():
-    e = EnquiryExtraction(children=[{"age": 7}, {"age": 12}])
+    e = EnquiryExtraction(children=[{"age": 7}, {"age": 11}])
     assert len(e.children) == 2
     assert e.children[0].age == 7
 
@@ -186,6 +186,11 @@ def test_extraction_accepts_children_with_null_age():
     e = EnquiryExtraction(children=[{"age": None}])
     assert len(e.children) == 1
     assert e.children[0].age is None
+
+
+def test_extraction_rejects_children_older_than_eleven():
+    with pytest.raises(ValidationError):
+        EnquiryExtraction(children=[{"age": 12}])
 
 
 def test_extraction_accepts_named_adults_and_children():
